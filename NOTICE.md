@@ -27,6 +27,7 @@ repository:
 - `Apps/DynamicGlyph/Widget/AppMark.xcassets/AppMark.imageset/AppMark-dark@3x.png`
 - the drawing in
   `Apps/DynamicGlyph/Widget/ControlSymbols.xcassets/dynamicglyph.control.symbolset/user-control-symbol.svg`
+- `Docs/Media/app-icon.gif`
 
 ## The game
 

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Apps/DynamicGlyph/Media.xcassets/AppIconPreview-Default.imageset/AppIconPreview-Default.png" alt="Dynamic Glyph" width="120">
+  <img src="Docs/Media/app-icon.gif" alt="Dynamic Glyph" width="128">
 </p>
 
 <h1 align="center">Dynamic Glyph</h1>

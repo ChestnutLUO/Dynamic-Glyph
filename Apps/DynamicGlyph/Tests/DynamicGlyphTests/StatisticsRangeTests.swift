@@ -261,8 +261,8 @@ struct StatisticsRangeTests {
     func trimmed() {
         let records = (0..<4).map { hack("h\($0)", at: day($0)) }
         let retention = HackResultStore.Retention(maximumCount: 4, maximumAge: 90 * 86_400)
-        let history = StatisticsHistory(records: records, drops: [], keepsResults: true, retention: retention,
-                                        now: now, calendar: calendar)
+        let history = StatisticsHistory(records: records, drops: [], keepsResults: true,
+                                        keeping: .init(retention: retention), now: now, calendar: calendar)
         #expect(history.hacks?.mayBeTrimmed == true)
         #expect(!history.hacksComparable(.preset(.day, endingOn: day(2), calendar: calendar), calendar: calendar))
         #expect(history.hacksComparable(.preset(.day, endingOn: day(1), calendar: calendar), calendar: calendar))
@@ -273,6 +273,31 @@ struct StatisticsRangeTests {
         #expect(aged.hacks?.mayBeTrimmed == true)
         let unsaved = StatisticsHistory(records: records, drops: [], keepsResults: false, now: now, calendar: calendar)
         #expect(unsaved.hacks?.mayBeTrimmed == true)
+    }
+
+    @Test("With the limits off, only a past trim that reached the oldest day kept makes it partial")
+    func limitsOff() {
+        let unlimited = HackResultStore.Retention(limitsAge: false, limitsCount: false)
+        let records = [hack("old", at: day(120)), hack("new", at: day(1))]
+        let drops = [drop("old", at: day(200))]
+        func history(_ trimmed: HackResultStore.Trim) -> StatisticsHistory {
+            StatisticsHistory(records: records, drops: drops, keepsResults: true,
+                              keeping: .init(retention: unlimited, trimmed: trimmed), now: now, calendar: calendar)
+        }
+        let never = history(.init())
+        #expect(never.hacks?.mayBeTrimmed == false, "past 90 days, but nothing was ever removed")
+        #expect(never.drops?.mayBeTrimmed == false)
+        let full = StatisticsHistory(records: (0..<1_000).map { hack("h\($0)", at: day(1)) }, drops: [],
+                                     keepsResults: true, keeping: .init(retention: unlimited), now: now,
+                                     calendar: calendar)
+        #expect(full.hacks?.mayBeTrimmed == false, "1,000 hacks, with the count limit off")
+        let sameDay = history(.init(hacks: day(120, hour: 6)))
+        #expect(sameDay.hacks?.mayBeTrimmed == true, "a hack from the oldest day kept was removed")
+        #expect(sameDay.dropsCompleteFrom == day(119, hour: 0), "the hacks removed may have held gear")
+        let dayBefore = history(.init(hacks: day(121), drops: day(201)))
+        #expect(dayBefore.hacks?.mayBeTrimmed == false, "the trim ended the day before")
+        #expect(dayBefore.drops?.mayBeTrimmed == false)
+        #expect(history(.init(drops: day(200, hour: 1))).dropsCompleteFrom == day(199, hour: 0))
     }
 
     // MARK: - Quick choices
@@ -607,5 +632,27 @@ struct StatisticsRangeTests {
         let range = statistics(.preset(.sevenDays, endingOn: now, calendar: calendar), records: records, drops: drops)
         #expect(period.hacks == range.hacks && period.items == range.items && period.chartDays == range.chartDays)
         #expect(period.bonusPoints == range.bonusPoints)
+    }
+
+    @Test("Chart period switches to .all for timed ranges over 7 calendar days so dayAxis does not crowd")
+    func chartPeriodForWideTimedRanges() throws {
+        let oldest = day(45)
+        let dayRange = StatisticsSelection.preset(.day, now: now, oldest: oldest, calendar: calendar)
+            .range(now: now, oldest: oldest, calendar: calendar)
+        let weekRange = StatisticsSelection.preset(.sevenDays, now: now, oldest: oldest, calendar: calendar)
+            .range(now: now, oldest: oldest, calendar: calendar)
+        let monthRange = StatisticsSelection.preset(.thirtyDays, now: now, oldest: oldest, calendar: calendar)
+            .range(now: now, oldest: oldest, calendar: calendar)
+        let allRange = StatisticsSelection.preset(.all, now: now, oldest: oldest, calendar: calendar)
+            .range(now: now, oldest: oldest, calendar: calendar)
+        let customShort = try #require(StatisticsRange.timed(from: day(4), until: now))
+        let customWide = try #require(StatisticsRange.timed(from: day(14), until: now))
+
+        #expect(statistics(dayRange, records: [], drops: []).chartPeriod == .today)
+        #expect(statistics(weekRange, records: [], drops: []).chartPeriod == .week)
+        #expect(statistics(monthRange, records: [], drops: []).chartPeriod == .all)
+        #expect(statistics(allRange, records: [], drops: []).chartPeriod == .all)
+        #expect(statistics(customShort, records: [], drops: []).chartPeriod == .week)
+        #expect(statistics(customWide, records: [], drops: []).chartPeriod == .all)
     }
 }

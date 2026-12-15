@@ -175,6 +175,44 @@ struct PortalLevelTests {
         #expect(try reader.isCandidate(frame))
     }
 
+    /// A portal screen's band as a scaled ReplayKit frame gave it on
+    /// A field report: 603 by 1305, four pairs of bars in the Enlightened green
+    /// measured there, and a last pixel column the scaler left unwritten,
+    /// which decodes as one green value on every row.
+    static func scaledBroadcastBand(bars: Bool, edgeColumn: Bool) throws -> (band: ColorImage, frameHeight: Int, top: Int) {
+        let width = 603, frameHeight = 1305
+        let rows = PortalScreenDetector.band(frameHeight: frameHeight)
+        var pixels = [UInt8](repeating: 10, count: width * rows.count * 3)
+        func paint(_ columns: Range<Int>, _ frameRows: Range<Int>, _ colour: (UInt8, UInt8, UInt8)) {
+            for y in frameRows where rows.contains(y) {
+                for x in columns {
+                    let base = ((y - rows.lowerBound) * width + x) * 3
+                    pixels[base] = colour.0; pixels[base + 1] = colour.1; pixels[base + 2] = colour.2
+                }
+            }
+        }
+        if bars {
+            for top in [470, 580, 680, 790] {
+                paint(44..<54, top..<(top + 60), (20, 194, 38))
+                paint(549..<556, top..<(top + 60), (33, 204, 53))
+            }
+        }
+        if edgeColumn { paint((width - 1)..<width, rows, (0, 106, 0)) }
+        return (try ColorImage(width: width, height: rows.count, pixels: pixels), frameHeight, rows.lowerBound)
+    }
+
+    @Test("An unwritten green column at the frame's right edge does not hide an Enlightened portal screen")
+    func greenEdgeColumn() throws {
+        let detector = PortalScreenDetector()
+        let screen = try Self.scaledBroadcastBand(bars: true, edgeColumn: true)
+        #expect(detector.faction(screen.band, frameHeight: screen.frameHeight, bandTop: screen.top) == .enlightened)
+        let clean = try Self.scaledBroadcastBand(bars: true, edgeColumn: false)
+        #expect(detector.faction(clean.band, frameHeight: clean.frameHeight, bandTop: clean.top) == .enlightened)
+        // The column by itself is no portal screen.
+        let map = try Self.scaledBroadcastBand(bars: false, edgeColumn: true)
+        #expect(detector.faction(map.band, frameHeight: map.frameHeight, bandTop: map.top) == nil)
+    }
+
     @Test("A screen's faction is kept in its evidence and in the claim a hack makes")
     func factionCarried() throws {
         let evidence = PortalScreenParser().read(lines: [], badgeHue: nil, at: 10, faction: .machina)

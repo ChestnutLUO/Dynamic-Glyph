@@ -86,12 +86,31 @@ public struct GearDropFrameEvidence: Sendable, Equatable, Codable {
     public let effects: [String]?
     /// The game language whose own Bonus title was read; nil otherwise.
     public let titleLanguage: GameLanguage?
+    /// How far below `bounds.top` the panel's body (its effect line and item
+    /// rows) is laid out: the height of a second title line, when the Bonus
+    /// title sits under the portal's name (`GearDropTextParser`). Nil for a
+    /// one-line title. `bounds` stays the detected panel.
+    public let bodyOffset: Double?
 
     public init(sourceTime: Double, stage: GearDropStage, bounds: GearDropPanelBounds? = nil,
                 entries: [GearDropEntry] = [], unreadableRows: Int = 0, effects: [String]? = nil,
-                titleLanguage: GameLanguage? = nil) {
+                titleLanguage: GameLanguage? = nil, bodyOffset: Double? = nil) {
         self.sourceTime = sourceTime; self.stage = stage; self.bounds = bounds
         self.entries = entries; self.unreadableRows = unreadableRows; self.effects = effects
-        self.titleLanguage = titleLanguage
+        self.titleLanguage = titleLanguage; self.bodyOffset = bodyOffset
+    }
+
+    /// The bounds the body's rows are placed from (`GearDropTextParser.position`):
+    /// `bounds` with its top moved down by `bodyOffset`.
+    public var bodyBounds: GearDropPanelBounds? {
+        bounds.map { $0.movedDown(by: bodyOffset) }
+    }
+}
+
+extension GearDropPanelBounds {
+    /// The same bottom, with the top `offset` lower; itself for nil.
+    public func movedDown(by offset: Double?) -> GearDropPanelBounds {
+        guard let offset else { return self }
+        return GearDropPanelBounds(top: top + offset, bottom: bottom)
     }
 }

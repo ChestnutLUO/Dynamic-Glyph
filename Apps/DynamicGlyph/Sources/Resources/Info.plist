@@ -24,6 +24,8 @@
 	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>Dynamic Glyph sets an alarm for when a long cooldown you chose to be reminded of ends.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Dynamic Glyph saves the screen recordings you ask for to Photos.</string>
 	<key>NSSupportsLiveActivities</key>

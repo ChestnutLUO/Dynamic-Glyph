@@ -99,6 +99,9 @@ name: without the sign they can't be told apart.
 ## Adding a language
 
 Add its column to the sheet, then a pack in `GameText.swift` and its Vision
-language in `GameLanguage.recognitionLanguages`. Before calling it checked,
+language in `GameLanguage.recognitionLanguages`. The pack's
+`cooldownTemplate` is the game's own portal cooldown template, with `{0}`
+for the number ([Hack countdowns](HACK_COUNTDOWNS.md#adding-a-language)).
+Before calling it checked,
 replay a recording with `Tools/check-command-replay.py --game-language <code>`
 and add masked fixtures under `Fixtures/Languages`.

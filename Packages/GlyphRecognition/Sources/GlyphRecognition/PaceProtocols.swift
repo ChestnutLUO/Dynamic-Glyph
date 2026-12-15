@@ -25,7 +25,7 @@ public protocol GameTextScheduling {
     var inFlight: GameTextSchedule.Request? { get }
     mutating func take(at time: Double, panelCandidate: Bool, resultEligible: Bool, minimumInterval: Double,
                        gearCandidate: Bool, headerPriority: Bool, portalCandidate: Bool, commandCandidate: Bool,
-                       readsHeader: Bool, headerInterval: Double?, gearInterval: Double,
+                       countdownCandidate: Bool, readsHeader: Bool, headerInterval: Double?, gearInterval: Double,
                        gearPanelPace: GameTextSchedule.Pace?,
                        admitsHeader: () -> Bool) -> GameTextSchedule.Request?
     mutating func finish(_ request: GameTextSchedule.Request, panelPresent: Bool, untitledPanel: Bool)
@@ -38,12 +38,14 @@ extension GameTextScheduling {
     public mutating func take(at time: Double, panelCandidate: Bool, resultEligible: Bool,
                               minimumInterval: Double = 0.1, gearCandidate: Bool = false,
                               headerPriority: Bool = false, portalCandidate: Bool = false,
-                              commandCandidate: Bool = false, readsHeader: Bool = true,
+                              commandCandidate: Bool = false, countdownCandidate: Bool = false,
+                              readsHeader: Bool = true,
                               headerInterval: Double? = nil, gearInterval: Double = 0.2,
                               gearPanelPace: GameTextSchedule.Pace? = nil) -> GameTextSchedule.Request? {
         take(at: time, panelCandidate: panelCandidate, resultEligible: resultEligible,
              minimumInterval: minimumInterval, gearCandidate: gearCandidate, headerPriority: headerPriority,
-             portalCandidate: portalCandidate, commandCandidate: commandCandidate, readsHeader: readsHeader,
+             portalCandidate: portalCandidate, commandCandidate: commandCandidate,
+             countdownCandidate: countdownCandidate, readsHeader: readsHeader,
              headerInterval: headerInterval, gearInterval: gearInterval, gearPanelPace: gearPanelPace,
              admitsHeader: { true })
     }
@@ -97,7 +99,11 @@ public protocol GameTextMatching: Sendable {
     func isSpeedLabel(_ text: String) -> Bool
     func title(_ text: String) -> GameText.Title
     func effect(_ text: String) -> String?
+    func isCountdown(_ text: String) -> Bool
     func item(named name: String, clipped: Bool) -> String?
+    func cooldown(_ text: String) -> (seconds: Int, language: String)?
+    func burnout(_ text: String) -> (seconds: Int, language: String)?
+    func droneTimerSeconds(_ text: String) -> Int?
 }
 
 extension GameTextMatching {

@@ -39,12 +39,9 @@ struct HackResultCard: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
-                if hasReadings {
-                    Text("Read from the game's result screen.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                if let commands = summary.commands, commands.hasNotableCommand {
+                    HackCommandLine(commands: commands)
                 }
-                HackCommandLine(commands: summary.commands)
                 if let gear = record.gear {
                     Divider()
                     HackGearSection(attachment: gear, record: record)
@@ -135,6 +132,7 @@ private struct ResultSlotTile: View {
     let index: Int
     let table: GlyphTable?
     let showsOutcome: Bool
+    @AppStorage("diagnostics.saveSessions") private var showsCheckReadout = false
 
     private var slot: HackResultSummary.Slot { summary.slots[index] }
 
@@ -172,12 +170,7 @@ private struct ResultSlotTile: View {
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-            if showsOutcome {
-                Text(HackResultSummary.outcomeLabel(slot.outcome))
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+            if showsOutcome && showsCheckReadout {
                 Text(ourCheck)
                     .font(.system(size: 9))
                     .foregroundStyle(slot.comparison == .disagreement ? Color.orange : Color.secondary)

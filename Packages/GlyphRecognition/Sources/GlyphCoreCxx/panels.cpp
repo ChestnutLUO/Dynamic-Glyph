@@ -8,7 +8,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <type_traits>
 #include <vector>
+
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
 
 // The Swift oracle never fuses a multiply and an add; neither may this file,
 // or Int(x * Double(width)) could land one pixel away from it.
@@ -51,36 +56,104 @@ struct RGB {
     int blue;
 };
 
-/// A pixel of a colour band that holds frame rows from `bandTop`. False when
-/// the frame row is outside the band or the column outside the width (the
-/// Swift subscript would trap on the latter; a reader never asks for it).
-inline bool pixelAt(const gc_color_image &image, int32_t bandTop, int32_t x, int32_t y, RGB *out) {
-    const int32_t row = y - bandTop;
-    if (row < 0 || row >= image.height || x < 0 || x >= image.width) return false;
-    const uint8_t *pixel = image.data + static_cast<size_t>(row) * static_cast<size_t>(image.bytesPerRow) +
-                           static_cast<size_t>(x) * static_cast<size_t>(image.bytesPerPixel);
-    out->red = pixel[image.redOffset];
-    out->green = pixel[image.greenOffset];
-    out->blue = pixel[image.blueOffset];
-    return true;
+inline int clampByteInt(int32_t value) {
+    if (value < 0) return 0;
+    if (value > 255) return 255;
+    return static_cast<int>(value);
 }
+
+/// Exact BT.709 16.16 fixed-point coefficients shared with `gc_rgb_from_nv12`.
+struct NV12RGBCoeff {
+    int32_t yScale;
+    int32_t yOffset;
+    int32_t rCr;
+    int32_t gCb;
+    int32_t gCr;
+    int32_t bCb;
+};
+constexpr NV12RGBCoeff kFullNV12{65536, 0, 103206, 12276, 30679, 121608};
+constexpr NV12RGBCoeff kVideoNV12{76309, 16, 117489, 13975, 34925, 138438};
+constexpr int32_t kNV12Half = 1 << 15;
+
+inline bool hasValidNV12(const gc_frame_planes &frame) {
+    return !frame.bgra && frame.base != nullptr && frame.chroma != nullptr && frame.width > 0 && frame.height > 0 &&
+           frame.bytesPerRow >= frame.width && frame.chromaBytesPerRow >= ((frame.width + 1) / 2) * 2;
+}
+
+/// Packed RGB/BGRA pixel source over a band starting at `bandTop`.
+struct ColorBandSource {
+    gc_color_image image;
+    int32_t bandTop;
+
+    inline int32_t width() const { return image.width; }
+
+    inline bool hasRow(int32_t y) const {
+        const int32_t row = y - bandTop;
+        return row >= 0 && row < image.height;
+    }
+
+    inline bool pixelAt(int32_t x, int32_t y, RGB *out) const {
+        const int32_t row = y - bandTop;
+        if (row < 0 || row >= image.height || x < 0 || x >= image.width) return false;
+        const uint8_t *pixel = image.data + static_cast<size_t>(row) * static_cast<size_t>(image.bytesPerRow) +
+                               static_cast<size_t>(x) * static_cast<size_t>(image.bytesPerPixel);
+        out->red = pixel[image.redOffset];
+        out->green = pixel[image.greenOffset];
+        out->blue = pixel[image.blueOffset];
+        return true;
+    }
+};
+
+/// Native NV12 pixel source evaluating only the queried coordinates with the
+/// exact fixed-point formula of `gc_rgb_from_nv12` (zero intermediate buffer).
+struct NV12Source {
+    gc_frame_planes frame;
+    NV12RGBCoeff k;
+
+    explicit NV12Source(gc_frame_planes f) : frame(f), k(f.videoRange ? kVideoNV12 : kFullNV12) {}
+
+    inline int32_t width() const { return frame.width; }
+
+    inline bool hasRow(int32_t y) const { return y >= 0 && y < frame.height; }
+
+    inline bool pixelAt(int32_t x, int32_t y, RGB *out) const {
+        if (y < 0 || y >= frame.height || x < 0 || x >= frame.width) return false;
+        const uint8_t *lumaRow = frame.base + static_cast<size_t>(y) * static_cast<size_t>(frame.bytesPerRow);
+        const uint8_t *chromaRow =
+            frame.chroma + static_cast<size_t>(y >> 1) * static_cast<size_t>(frame.chromaBytesPerRow);
+        const int32_t luma = (static_cast<int32_t>(lumaRow[x]) - k.yOffset) * k.yScale;
+        const size_t cIdx = static_cast<size_t>(x >> 1) * 2;
+        const int32_t cb = static_cast<int32_t>(chromaRow[cIdx]) - 128;
+        const int32_t cr = static_cast<int32_t>(chromaRow[cIdx + 1]) - 128;
+        out->red = clampByteInt((luma + k.rCr * cr + kNV12Half) >> 16);
+        out->green = clampByteInt((luma - k.gCb * cb - k.gCr * cr + kNV12Half) >> 16);
+        out->blue = clampByteInt((luma + k.bCb * cb + kNV12Half) >> 16);
+        return true;
+    }
+};
 
 // ---------------------------------------------------------------------------
 // Gear drop panel
 
-inline bool isLavender(const gc_color_image &image, int32_t bandTop, int32_t x, int32_t y) {
-    RGB p;
-    if (!pixelAt(image, bandTop, x, y, &p)) return false;
+inline bool isLavenderRGB(const RGB &p) {
     return p.red >= 65 && p.red < 220 && p.green >= 55 && std::abs(p.red - p.green) < 40 && p.blue > p.red + 15;
 }
 
+template <typename Source>
+inline bool isLavender(const Source &source, int32_t x, int32_t y) {
+    RGB p;
+    return source.pixelAt(x, y, &p) && isLavenderRGB(p);
+}
+
 /// `border(_:from:to:)`: 74 of 80 samples across the row are lavender.
-inline bool gearBorder(const gc_color_image &image, int32_t bandTop, int32_t y, double left, double right) {
+/// Stops immediately once 7 samples miss (mathematically impossible to reach 74).
+template <typename Source>
+inline bool gearBorder(const Source &source, int32_t y, const int32_t (&xs)[80]) {
+    if (!source.hasRow(y)) return false;
     int hits = 0;
-    const double width = static_cast<double>(image.width);
     for (int sample = 0; sample < 80; ++sample) {
-        const int32_t x = truncated((left + static_cast<double>(sample) * (right - left) / 79) * width);
-        if (isLavender(image, bandTop, x, y)) hits += 1;
+        if (isLavender(source, xs[sample], y)) hits += 1;
+        if (hits + (79 - sample) < 74) return false;
     }
     return hits >= 74;
 }
@@ -89,13 +162,19 @@ inline bool gearBorder(const gc_color_image &image, int32_t bandTop, int32_t y, 
 /// pass `gearBorder` with the same `left`/`right`. The Swift code filters the
 /// rows first and then takes the first line and the first line 7.5% below it;
 /// here the rows are walked once, which finds the same two.
-bool gearBox(const gc_color_image &image, int32_t frameHeight, int32_t bandTop, int32_t rowsBegin, int32_t rowsEnd,
-             double borderLeft, double borderRight, int sidesNeeded, const double (&sideColumns)[2][2],
-             double left, double right, gc_panel_bounds *out) {
+template <typename Source>
+bool gearBox(const Source &source, int32_t frameHeight, int32_t rowsBegin, int32_t rowsEnd, double borderLeft,
+             double borderRight, int sidesNeeded, const double (&sideColumns)[2][2], double left, double right,
+             gc_panel_bounds *out) {
+    const double width = static_cast<double>(source.width());
     const double height = static_cast<double>(frameHeight);
+    int32_t borderXs[80];
+    for (int sample = 0; sample < 80; ++sample) {
+        borderXs[sample] = truncated((borderLeft + static_cast<double>(sample) * (borderRight - borderLeft) / 79) * width);
+    }
     int32_t top = -1, bottom = -1;
     for (int32_t y = rowsBegin; y < rowsEnd; ++y) {
-        if (!gearBorder(image, bandTop, y, borderLeft, borderRight)) continue;
+        if (!gearBorder(source, y, borderXs)) continue;
         if (top < 0) {
             top = y;
             if (static_cast<double>(top) / height >= 0.40) return false;
@@ -111,12 +190,11 @@ bool gearBox(const gc_color_image &image, int32_t frameHeight, int32_t bandTop, 
     int dark = 0;
     int32_t y = top + truncated(height * 0.009);
     if (y > frameHeight - 1) y = frameHeight - 1;
-    const double width = static_cast<double>(image.width);
     for (int sample = 0; sample < 40; ++sample) {
         const int32_t x = truncated((left + static_cast<double>(sample) * (right - left) / 39) * width);
         RGB p;
-        if (!pixelAt(image, bandTop, x, y, &p)) continue;
-        if (p.red < 55 && p.green < 55 && p.blue < 85) dark += 1;
+        if (source.pixelAt(x, y, &p) && p.red < 55 && p.green < 55 && p.blue < 85) dark += 1;
+        if (dark + (39 - sample) < 34) return false;
     }
     if (dark < 34) return false;
     // Item sparks can cross either horizontal stroke. A half-width stroke
@@ -127,16 +205,22 @@ bool gearBox(const gc_color_image &image, int32_t frameHeight, int32_t bandTop, 
     // so one spark does not erase it.
     static const double starts[3] = {0.1, 0.4, 0.7};
     const double span = static_cast<double>(bottom - top);
+    int32_t sideYs[3][80];
+    for (int seg = 0; seg < 3; ++seg) {
+        for (int sample = 0; sample < 80; ++sample) {
+            sideYs[seg][sample] = top + truncated((starts[seg] + static_cast<double>(sample) * 0.2 / 79) * span);
+        }
+    }
     int sides = 0;
     for (const auto &side : sideColumns) {
         const int32_t firstColumn = truncated(side[0] * width), lastColumn = truncated(side[1] * width);
         bool supported = false;
         for (int32_t x = firstColumn; x <= lastColumn && !supported; ++x) {
-            for (double start : starts) {
+            for (int seg = 0; seg < 3; ++seg) {
                 int hits = 0;
                 for (int sample = 0; sample < 80; ++sample) {
-                    const int32_t sampleY = top + truncated((start + static_cast<double>(sample) * 0.2 / 79) * span);
-                    if (isLavender(image, bandTop, x, sampleY)) hits += 1;
+                    if (isLavender(source, x, sideYs[seg][sample])) hits += 1;
+                    if (hits + (79 - sample) < 74) break;
                 }
                 if (hits >= 74) {
                     supported = true;
@@ -152,18 +236,41 @@ bool gearBox(const gc_color_image &image, int32_t frameHeight, int32_t bandTop, 
     return true;
 }
 
+template <typename Source>
+bool gearCandidateImpl(const Source &source, int32_t frameHeight, gc_panel_bounds *out) {
+    if (out == nullptr || !isPortraitPhone(source.width(), frameHeight)) return false;
+    const double height = static_cast<double>(frameHeight);
+    const int32_t rowsBegin = truncated(height * 0.275), rowsEnd = truncated(height * 0.62);
+    // Measured panel sides sit at 0.030-0.032 and 0.968-0.970 of the width;
+    // the key inventory's cards at 0.069-0.071 and 0.929. The full-width
+    // search reaches outward to 0.015/0.985 for wider phones.
+    static const double fullSides[2][2] = {{0.015, 0.042}, {0.958, 0.985}};
+    static const double halfSides[2][2] = {{0.028, 0.042}, {0.958, 0.972}};
+    if (gearBox(source, frameHeight, rowsBegin, rowsEnd, 0.055, 0.945, 1, fullSides, 0.06, 0.94, out)) {
+        return true;
+    }
+    static const double halves[2][2] = {{0.52, 0.945}, {0.055, 0.48}};
+    for (const auto &half : halves) {
+        if (gearBox(source, frameHeight, rowsBegin, rowsEnd, half[0], half[1], 2, halfSides, half[0], half[1], out)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // Portal screen
 
-inline bool factionMatches(gc_faction faction, const RGB &p) {
-    const int r = p.red, g = p.green, b = p.blue;
-    switch (faction) {
-    case GC_FACTION_RESISTANCE: return b > 80 && g > 60 && r < 110 && b - r > 40 && b >= g;
-    case GC_FACTION_ENLIGHTENED: return g > 80 && r < 50 && b < 60 && g - b > 40;
-    case GC_FACTION_MACHINA: return r > 110 && g < 40 && b < 30;
-    case GC_FACTION_NONE: return false;
-    }
-    return false;
+inline bool isResistance(const RGB &p) {
+    return p.blue > 80 && p.green > 60 && p.red < 110 && p.blue - p.red > 40 && p.blue >= p.green;
+}
+
+inline bool isEnlightened(const RGB &p) {
+    return p.green > 80 && p.red < 50 && p.blue < 60 && p.green - p.blue > 40;
+}
+
+inline bool isMachina(const RGB &p) {
+    return p.red > 110 && p.green < 40 && p.blue < 30;
 }
 
 struct Bar {
@@ -175,58 +282,153 @@ struct Bar {
 /// capacity has room for the aspect ratios the detector accepts.
 constexpr int kMaxBars = 32;
 
-/// `bars(from:to:)`: runs of band rows with a faction pixel in the columns,
-/// kept when their length is within `shortest...longest`. Filtering while
-/// collecting keeps the Swift order.
-int portalBars(const gc_color_image &image, gc_faction faction, int32_t frameHeight, int32_t bandTop,
-               double x0, double x1, int32_t shortest, int32_t longest, Bar *bars) {
-    const double width = static_cast<double>(image.width);
+/// Single-pass 3-faction bar scanner over one edge strip `[x0, x1)` of the
+/// portal band. Bit-exact with running `portalBars` separately per faction.
+template <typename Source>
+void portalBarsAll(const Source &source, int32_t frameHeight, double x0, double x1, int32_t shortest, int32_t longest,
+                   Bar (&bars)[3][kMaxBars], int (&counts)[3]) {
+    const double width = static_cast<double>(source.width());
     const int32_t firstColumn = truncated(x0 * width), endColumn = truncated(x1 * width);
     int32_t bandBegin, bandEnd;
     gc_portal_band(frameHeight, &bandBegin, &bandEnd);
-    int count = 0;
-    int32_t start = -1;
-    auto close = [&](int32_t end) {
-        const int32_t length = end - start;
-        if (length >= shortest && length <= longest && count < kMaxBars) bars[count++] = Bar{start, end};
-        start = -1;
+    int32_t start[3] = {-1, -1, -1};
+    counts[0] = counts[1] = counts[2] = 0;
+    auto close = [&](int f, int32_t end) {
+        const int32_t length = end - start[f];
+        if (length >= shortest && length <= longest && counts[f] < kMaxBars) {
+            bars[f][counts[f]++] = Bar{start[f], end};
+        }
+        start[f] = -1;
     };
     for (int32_t y = bandBegin; y < bandEnd; ++y) {
-        const int32_t row = y - bandTop;
-        bool lit = false;
-        if (row >= 0 && row < image.height) {
-            for (int32_t x = firstColumn; x < endColumn && !lit; ++x) {
-                RGB p;
-                if (pixelAt(image, bandTop, x, y, &p) && factionMatches(faction, p)) lit = true;
+        bool lit[3] = {false, false, false};
+        if (source.hasRow(y)) {
+            if constexpr (std::is_same_v<Source, NV12Source>) {
+                const uint8_t *lumaRow =
+                    source.frame.base + static_cast<size_t>(y) * static_cast<size_t>(source.frame.bytesPerRow);
+                const uint8_t *chromaRow =
+                    source.frame.chroma + static_cast<size_t>(y >> 1) * static_cast<size_t>(source.frame.chromaBytesPerRow);
+                const int32_t clampedEnd = std::min(endColumn, source.frame.width);
+                const uint8_t cNeutralMax = source.frame.videoRange ? 10 : 11;
+                const uint8_t yDarkMax = source.frame.videoRange ? 60 : 52;
+                int32_t x = std::max<int32_t>(0, firstColumn);
+                auto testPixel = [&](const RGB &p) {
+                    if (!lit[0] && isResistance(p)) lit[0] = true;
+                    if (!lit[1] && isEnlightened(p)) lit[1] = true;
+                    if (!lit[2] && isMachina(p)) lit[2] = true;
+                };
+                if ((x & 1) != 0 && x < clampedEnd) {
+                    RGB p;
+                    if (source.pixelAt(x, y, &p)) testPixel(p);
+                    x += 1;
+                }
+                while (x < clampedEnd && !(lit[0] && lit[1] && lit[2])) {
+                    int32_t blockEnd = clampedEnd;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+                    if (x + 16 <= clampedEnd) {
+                        const uint8x16_t cv = vld1q_u8(chromaRow + x);
+                        const uint8x16_t cdiff = vabdq_u8(cv, vdupq_n_u8(128));
+                        const uint8_t maxC = vmaxvq_u8(cdiff);
+                        if (maxC <= cNeutralMax) {
+                            x += 16;
+                            continue;
+                        }
+                        if (maxC <= 20) {
+                            const uint8x16_t yv = vld1q_u8(lumaRow + x);
+                            if (vmaxvq_u8(yv) <= yDarkMax) {
+                                x += 16;
+                                continue;
+                            }
+                        }
+                        blockEnd = x + 16;
+                    }
+#endif
+                    for (; x + 1 < blockEnd; x += 2) {
+                        const int32_t cb = static_cast<int32_t>(chromaRow[x]) - 128;
+                        const int32_t cr = static_cast<int32_t>(chromaRow[x + 1]) - 128;
+                        const int32_t rOff = source.k.rCr * cr + kNV12Half;
+                        const int32_t gOff = -source.k.gCb * cb - source.k.gCr * cr + kNV12Half;
+                        const int32_t bOff = source.k.bCb * cb + kNV12Half;
+                        const int32_t l0 = (static_cast<int32_t>(lumaRow[x]) - source.k.yOffset) * source.k.yScale;
+                        const int32_t l1 = (static_cast<int32_t>(lumaRow[x + 1]) - source.k.yOffset) * source.k.yScale;
+                        const RGB p0{clampByteInt((l0 + rOff) >> 16), clampByteInt((l0 + gOff) >> 16),
+                                     clampByteInt((l0 + bOff) >> 16)};
+                        testPixel(p0);
+                        const RGB p1{clampByteInt((l1 + rOff) >> 16), clampByteInt((l1 + gOff) >> 16),
+                                     clampByteInt((l1 + bOff) >> 16)};
+                        testPixel(p1);
+                        if (lit[0] && lit[1] && lit[2]) break;
+                    }
+                    if (x < blockEnd && !(lit[0] && lit[1] && lit[2])) {
+                        RGB p;
+                        if (source.pixelAt(x, y, &p)) testPixel(p);
+                        x += 1;
+                    }
+                }
+            } else {
+                for (int32_t x = firstColumn; x < endColumn; ++x) {
+                    RGB p;
+                    if (!source.pixelAt(x, y, &p)) continue;
+                    if (!lit[0] && isResistance(p)) lit[0] = true;
+                    if (!lit[1] && isEnlightened(p)) lit[1] = true;
+                    if (!lit[2] && isMachina(p)) lit[2] = true;
+                    if (lit[0] && lit[1] && lit[2]) break;
+                }
             }
         }
-        if (lit && start < 0) start = y;
-        if (!lit && start >= 0) close(y);
+        for (int f = 0; f < 3; ++f) {
+            if (lit[f] && start[f] < 0) start[f] = y;
+            if (!lit[f] && start[f] >= 0) close(f, y);
+        }
     }
-    if (start >= 0) close(bandEnd);
-    return count;
+    for (int f = 0; f < 3; ++f) {
+        if (start[f] >= 0) close(f, bandEnd);
+    }
 }
 
-/// `pairs(of:in:frameHeight:bandTop:)`: left bars with a right bar at the
-/// same height, within 1.2% of the frame at both ends.
-int portalPairs(const gc_color_image &image, gc_faction faction, int32_t frameHeight, int32_t bandTop) {
+template <typename Source>
+gc_faction portalFactionImpl(const Source &source, int32_t frameHeight) {
+    if (!isPortraitPhone(source.width(), frameHeight)) return GC_FACTION_NONE;
+    static const gc_faction factions[3] = {GC_FACTION_RESISTANCE, GC_FACTION_ENLIGHTENED, GC_FACTION_MACHINA};
     const double height = static_cast<double>(frameHeight);
     const int32_t shortest = truncated(height * 0.03), longest = truncated(height * 0.08);
     const double offset = height * 0.012;
-    Bar left[kMaxBars], right[kMaxBars];
-    const int leftCount = portalBars(image, faction, frameHeight, bandTop, 0, 0.1, shortest, longest, left);
-    const int rightCount = portalBars(image, faction, frameHeight, bandTop, 0.9, 1, shortest, longest, right);
-    int pairs = 0;
-    for (int i = 0; i < leftCount; ++i) {
-        for (int j = 0; j < rightCount; ++j) {
-            if (std::fabs(static_cast<double>(right[j].lower - left[i].lower)) <= offset &&
-                std::fabs(static_cast<double>(right[j].upper - left[i].upper)) <= offset) {
-                pairs += 1;
-                break;
+    const double edgeMargin = 0.01;
+    Bar left[3][kMaxBars], right[3][kMaxBars];
+    int leftCounts[3], rightCounts[3];
+    portalBarsAll(source, frameHeight, edgeMargin, 0.1, shortest, longest, left, leftCounts);
+    // A faction needs at least two paired bars, so no left edge with fewer than
+    // two candidate bars for every faction can ever yield a faction.
+    if (leftCounts[0] < 2 && leftCounts[1] < 2 && leftCounts[2] < 2) return GC_FACTION_NONE;
+    portalBarsAll(source, frameHeight, 0.9, 1 - edgeMargin, shortest, longest, right, rightCounts);
+    int counts[3] = {0, 0, 0};
+    for (int f = 0; f < 3; ++f) {
+        int pairs = 0;
+        for (int i = 0; i < leftCounts[f]; ++i) {
+            for (int j = 0; j < rightCounts[f]; ++j) {
+                if (std::fabs(static_cast<double>(right[f][j].lower - left[f][i].lower)) <= offset &&
+                    std::fabs(static_cast<double>(right[f][j].upper - left[f][i].upper)) <= offset) {
+                    pairs += 1;
+                    break;
+                }
             }
         }
+        counts[f] = pairs;
     }
-    return pairs;
+    // The faction with the most pairs, two at least; a tie names neither.
+    int best = -1;
+    bool tied = false;
+    for (int i = 0; i < 3; ++i) {
+        if (counts[i] < 2) continue;
+        if (best < 0 || counts[i] > counts[best]) {
+            best = i;
+            tied = false;
+        } else if (counts[i] == counts[best]) {
+            tied = true;
+        }
+    }
+    if (best < 0 || tied) return GC_FACTION_NONE;
+    return factions[best];
 }
 
 /// `CommandNoticeDetector.isEdgeObject(_:width:)`: a run of lit columns that
@@ -283,25 +485,13 @@ extern "C" void gc_gear_band(int32_t frameHeight, int32_t *top, int32_t *bottom)
 }
 
 extern "C" bool gc_gear_candidate(gc_color_image band, int32_t frameHeight, int32_t bandTop, gc_panel_bounds *out) {
-    if (out == nullptr || !hasValidGeometry(band) || !isPortraitPhone(band.width, frameHeight)) return false;
-    const double height = static_cast<double>(frameHeight);
-    const int32_t rowsBegin = truncated(height * 0.275), rowsEnd = truncated(height * 0.62);
-    // Measured panel sides sit at 0.030-0.032 and 0.968-0.970 of the width;
-    // the key inventory's cards at 0.069-0.071 and 0.929. The full-width
-    // search reaches outward to 0.015/0.985 for wider phones.
-    static const double fullSides[2][2] = {{0.015, 0.042}, {0.958, 0.985}};
-    static const double halfSides[2][2] = {{0.028, 0.042}, {0.958, 0.972}};
-    if (gearBox(band, frameHeight, bandTop, rowsBegin, rowsEnd, 0.055, 0.945, 1, fullSides, 0.06, 0.94, out)) {
-        return true;
-    }
-    static const double halves[2][2] = {{0.52, 0.945}, {0.055, 0.48}};
-    for (const auto &half : halves) {
-        if (gearBox(band, frameHeight, bandTop, rowsBegin, rowsEnd, half[0], half[1], 2, halfSides, half[0], half[1],
-                    out)) {
-            return true;
-        }
-    }
-    return false;
+    if (out == nullptr || !hasValidGeometry(band)) return false;
+    return gearCandidateImpl(ColorBandSource{band, bandTop}, frameHeight, out);
+}
+
+extern "C" bool gc_gear_candidate_nv12(gc_frame_planes frame, gc_panel_bounds *out) {
+    if (out == nullptr || !hasValidNV12(frame)) return false;
+    return gearCandidateImpl(NV12Source(frame), frame.height, out);
 }
 
 extern "C" void gc_portal_band(int32_t frameHeight, int32_t *top, int32_t *bottom) {
@@ -317,24 +507,13 @@ extern "C" void gc_portal_band(int32_t frameHeight, int32_t *top, int32_t *botto
 }
 
 extern "C" gc_faction gc_portal_faction(gc_color_image band, int32_t frameHeight, int32_t bandTop) {
-    if (!hasValidGeometry(band) || !isPortraitPhone(band.width, frameHeight)) return GC_FACTION_NONE;
-    static const gc_faction factions[3] = {GC_FACTION_RESISTANCE, GC_FACTION_ENLIGHTENED, GC_FACTION_MACHINA};
-    int counts[3];
-    for (int i = 0; i < 3; ++i) counts[i] = portalPairs(band, factions[i], frameHeight, bandTop);
-    // The faction with the most pairs, two at least; a tie names neither.
-    int best = -1;
-    bool tied = false;
-    for (int i = 0; i < 3; ++i) {
-        if (counts[i] < 2) continue;
-        if (best < 0 || counts[i] > counts[best]) {
-            best = i;
-            tied = false;
-        } else if (counts[i] == counts[best]) {
-            tied = true;
-        }
-    }
-    if (best < 0 || tied) return GC_FACTION_NONE;
-    return factions[best];
+    if (!hasValidGeometry(band)) return GC_FACTION_NONE;
+    return portalFactionImpl(ColorBandSource{band, bandTop}, frameHeight);
+}
+
+extern "C" gc_faction gc_portal_faction_nv12(gc_frame_planes frame) {
+    if (!hasValidNV12(frame)) return GC_FACTION_NONE;
+    return portalFactionImpl(NV12Source(frame), frame.height);
 }
 
 extern "C" void gc_command_band(int32_t frameWidth, int32_t frameHeight, int32_t *top, int32_t *bottom) {

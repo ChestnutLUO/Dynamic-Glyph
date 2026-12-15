@@ -68,13 +68,32 @@ cp Config/Local.xcconfig.example Config/Local.xcconfig
 Without it the project still generates and builds for the simulator.
 
 The app's entitlements include the iCloud container `iCloud.org.szres.DynamicGlyph`
-(CloudKit) and push notifications, for the optional result sync. Your team's
-App ID needs both capabilities and that container; automatic signing can
-register them from Xcode's Signing & Capabilities tab. A build under your own
-bundle identifier needs its own container, set in `project.yml` and in
-`HackResultStore.cloudContainer`; the README's
-[Building it yourself](README.md#building-it-yourself) lists every identifier
-to change.
+(CloudKit), push notifications (for optional result sync), and time-sensitive
+notifications. Your team's App ID needs those capabilities and its own
+identifiers. To install on your own iPhone under a prefix you own:
+
+1. **Bundle identifier.** `org.szres.DynamicGlyph` is registered to this
+   project, so replace `org.szres` with your own prefix everywhere it occurs in
+   `Apps/DynamicGlyph/project.yml`: `bundleIdPrefix` and the
+   `PRODUCT_BUNDLE_IDENTIFIER` of the app, `.GlyphWidget`, `.GlyphBroadcast`
+   and the test target. Then update `BroadcastChannel.extensionBundleID` in
+   `Apps/DynamicGlyph/FrameTransport/BroadcastChannel.swift`. (If you install
+   alongside the App Store build, also update the `org.szres.DynamicGlyph.*`
+   notification and widget-kind constants in `BroadcastChannel.swift`,
+   `Apps/DynamicGlyph/FrameTransport/ControlChannel.swift` and
+   `Apps/DynamicGlyph/Shared/StatisticsWidgetSummary.swift`.)
+2. **App Group.** Pick your own group, for example
+   `group.<your prefix>.DynamicGlyph`, and set it in the three
+   `com.apple.security.application-groups` entries in `project.yml`, in
+   `BroadcastChannel.appGroup`, and in `StatisticsWidgetSummary.appGroup` in
+   `Apps/DynamicGlyph/Shared/StatisticsWidgetSummary.swift`.
+3. **iCloud container.** Set your own container in `project.yml`
+   (`com.apple.developer.icloud-container-identifiers`) and in
+   `HackResultStore.cloudContainer` in
+   `Apps/DynamicGlyph/Sources/Results/HackResultStore.swift`.
+4. Run `xcodegen generate` again, choose your iPhone and build the
+   `DynamicGlyph` scheme. With automatic signing, Xcode registers the App IDs,
+   the App Group and the iCloud container from the Signing & Capabilities tab.
 
 SwiftData creates the CloudKit record types in the container's Development
 environment the first time a development build syncs. Deploy that schema to
@@ -98,6 +117,11 @@ The app ships in English, Japanese, Simplified Chinese and Traditional Chinese.
 Every user-facing string is in a string catalog; [Docs/TRANSLATION.md](Docs/TRANSLATION.md)
 covers how to add one, the glossary to keep terms consistent, and the review
 state of the current translations.
+
+The README is also maintained in all four languages (`README.md`,
+`README.ja.md`, `README.zh-Hans.md` and `README.zh-Hant.md`). When you update
+`README.md`, update the three translated files to match using the glossary in
+[Docs/TRANSLATION.md](Docs/TRANSLATION.md) and the app's string catalogs.
 
 ## Tests
 

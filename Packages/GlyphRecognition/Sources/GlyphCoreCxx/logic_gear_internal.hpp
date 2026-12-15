@@ -70,6 +70,7 @@ struct Panel {
     std::vector<Entry> entries;
     bool partial = false;
     std::optional<std::vector<std::string>> effects;
+    bool bonusTitleUnderName = false;
 };
 
 /** `GearDropSummary`. */
@@ -86,6 +87,7 @@ struct Summary {
     int64_t unidentifiedQuantity() const;
     bool panelsReadInFull() const;
     bool bothPanelsRead() const;
+    bool dropReadInFull() const;
 };
 
 /** `GearDropFrameEvidence`. */
@@ -97,6 +99,9 @@ struct Evidence {
     int32_t unreadableRows = 0;
     std::optional<std::vector<std::string>> effects;
     std::optional<gc_language> titleLanguage;
+    /* Crosses the ABI only through gl_gear_parser_read_with_body_offset and
+     * gl_gear_tracker_accept_with_body_offset. */
+    std::optional<double> bodyOffset;
 };
 
 Entry entryFrom(const gl_gear_entry &entry);

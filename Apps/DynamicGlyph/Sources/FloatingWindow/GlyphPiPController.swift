@@ -55,6 +55,13 @@ final class GlyphPiPController: NSObject, ObservableObject {
     private var startRequest = PiPStartRequest()
     private var audioInterruptionObserver: NSObjectProtocol?
     private var becameActiveObserver: NSObjectProtocol?
+    private var enteredBackgroundObserver: NSObjectProtocol?
+    /// The running next hack countdowns and the style they are drawn in,
+    /// kept for a render loop started later.
+    private var countdowns: [PlacedCountdown] = []
+    private var droneOnHourScale = true
+    private var countdownStyle = AppPreferences().floatingCountdownStyle
+    private var notice: String?
 
     override init() {
         latest = .waiting(sessionID: CaptureSessionID(rawValue: 0), liveness: .starting,
@@ -87,8 +94,12 @@ final class GlyphPiPController: NSObject, ObservableObject {
         let loop = GlyphPiPRenderLoop(layer: layer, table: table, initial: snapshot, canvas: canvas,
                                       readingMode: .shared)
         loop.onEvent = { [weak self] message in self?.log(message) }
+        loop.updateCountdowns(countdowns, droneOnHourScale: droneOnHourScale)
+        loop.updateCountdownStyle(countdownStyle)
+        loop.updateNotice(notice)
         loop.start()
         renderLoop = loop
+        refreshCountdownVisibility()
 
         let source = AVPictureInPictureController.ContentSource(
             sampleBufferDisplayLayer: layer, playbackDelegate: self)
@@ -134,8 +145,43 @@ final class GlyphPiPController: NSObject, ObservableObject {
         applyAutomaticFromInline(true)
         becameActiveObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.rearmForNextLeave() }
+                Task { @MainActor in
+                    self?.rearmForNextLeave()
+                    self?.refreshCountdownVisibility()
+                }
             }
+        enteredBackgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.refreshCountdownVisibility() }
+            }
+    }
+
+    /// The next hack countdowns the window shows, and whether the drone
+    /// alone is drawn on an hour (`WindowCountdown.droneOnHourScale`).
+    func updateCountdowns(_ countdowns: [PlacedCountdown], droneOnHourScale: Bool) {
+        self.countdowns = countdowns
+        self.droneOnHourScale = droneOnHourScale
+        renderLoop?.updateCountdowns(countdowns, droneOnHourScale: droneOnHourScale)
+    }
+
+    /// A line the window shows between hacks in place of its waiting line;
+    /// nil for none.
+    func updateNotice(_ notice: String?) {
+        self.notice = notice
+        renderLoop?.updateNotice(notice)
+    }
+
+    /// How the window draws them, as chosen in Settings; applies at once.
+    func updateCountdownStyle(_ style: FloatingCountdownStyle) {
+        countdownStyle = style
+        renderLoop?.updateCountdownStyle(style)
+    }
+
+    /// The countdown is drawn, and so redrawn each second, only while someone
+    /// can see the layer: in the open window, or inline while the app is in
+    /// front.
+    private func refreshCountdownVisibility() {
+        renderLoop?.setCountdownsVisible(isActive || UIApplication.shared.applicationState == .active)
     }
 
     /// Back in the app, the next departure opens the window again, including
@@ -231,9 +277,14 @@ final class GlyphPiPController: NSObject, ObservableObject {
             NotificationCenter.default.removeObserver(becameActiveObserver)
             self.becameActiveObserver = nil
         }
+        if let enteredBackgroundObserver {
+            NotificationCenter.default.removeObserver(enteredBackgroundObserver)
+            self.enteredBackgroundObserver = nil
+        }
         statsTimer?.invalidate(); statsTimer = nil
         possibleObservation?.invalidate(); possibleObservation = nil
         renderLoop?.stop(); renderLoop = nil
+        notice = nil
         controller?.stopPictureInPicture()
         controller?.delegate = nil
         controller = nil
@@ -373,6 +424,7 @@ extension GlyphPiPController: AVPictureInPictureControllerDelegate {
             self.openingProblem = nil
             self.isOpening = false
             self.isActive = true
+            self.refreshCountdownVisibility()
             self.status = "Picture in Picture open"
             self.log("did start")
         }
@@ -402,6 +454,7 @@ extension GlyphPiPController: AVPictureInPictureControllerDelegate {
             self.startRequest.finish()
             self.isOpening = false
             self.isActive = false
+            self.refreshCountdownVisibility()
             // With the app in front, the system closed the window because the
             // player came back, or the player hid it here: re-arm for the next
             // departure. In the background the player closed it in the game,

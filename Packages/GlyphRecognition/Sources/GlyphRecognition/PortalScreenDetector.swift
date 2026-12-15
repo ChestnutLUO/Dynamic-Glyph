@@ -25,6 +25,9 @@ public enum PortalFaction: String, Sendable, Codable, CaseIterable {
 public struct PortalScreenDetector: Sendable {
     public init() {}
 
+    /// The share of the width at each side where no bar is looked for.
+    static let edgeMargin = 0.01
+
     /// The rows of a frame the detector samples, so a caller can decode only
     /// this band.
     public static func band(frameHeight: Int) -> Range<Int> {
@@ -68,7 +71,11 @@ public struct PortalScreenDetector: Sendable {
             if let first = start { found.append(first..<Self.band(frameHeight: frameHeight).upperBound) }
             return found.filter { (shortest...longest).contains($0.count) }
         }
-        let left = bars(from: 0, to: 0.1), right = bars(from: 0.9, to: 1)
+        // The outermost 1% on each side is left out. The bars sit at 4–9% of
+        // the width; a broadcast frame scaled to an odd width keeps a last
+        // column the scaler never wrote, which decodes as Enlightened green
+        // on every row and would join the right-hand bars into one tall run.
+        let left = bars(from: Self.edgeMargin, to: 0.1), right = bars(from: 0.9, to: 1 - Self.edgeMargin)
         return left.filter { bar in
             right.contains { abs(Double($0.lowerBound - bar.lowerBound)) <= offset
                 && abs(Double($0.upperBound - bar.upperBound)) <= offset }

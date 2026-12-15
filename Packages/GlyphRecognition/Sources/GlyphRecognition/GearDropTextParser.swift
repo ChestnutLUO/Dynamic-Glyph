@@ -15,29 +15,67 @@ public struct GearDropTextParser: Sendable {
         }
         let titles = contained.filter { $0.y + $0.height / 2 < bounds.top + 0.045 }
         let floor = text.language.confidence
-        guard titles.count == 1, let title = titles.first, title.confidence >= floor.title else {
+        guard titles.count == 1, let title = titles.first else {
             return GearDropFrameEvidence(sourceTime: time, stage: .unknown, bounds: bounds)
         }
+        let confident = title.confidence >= floor.title
         let normalized = GameText.normalized(title.text)
-        let stage: GearDropStage
+        var stage: GearDropStage
         switch text.title(title.text) {
-        case .bonus: stage = .bonus
-        case .unsupported: stage = .unsupported
-        case .bounty: stage = .excluded
+        case .bonus: stage = confident ? .bonus : .unknown
+        case .unsupported: stage = confident ? .unsupported : .unknown
+        case .bounty: stage = confident ? .excluded : .unknown
         case .message: stage = .unknown
         case .other:
             // A near miss of an English title is unread, never a portal name.
-            stage = normalized.isEmpty || Self.distance(normalized, "bonusitems") <= 3
-                || Self.distance(normalized, "bountyclaimed") <= 3 ? .unknown : .portal
+            stage = normalized.isEmpty || Self.isNearReservedTitle(normalized: normalized) ? .unknown : .portal
         }
         guard stage == .portal || stage == .bonus else {
             return GearDropFrameEvidence(sourceTime: time, stage: stage, bounds: bounds)
         }
-        let body = self.body(contained, bounds: bounds)
+        var bonusTitle = title, bodyOffset: Double?
+        if stage == .portal, let second = secondBonusTitle(contained, bounds: bounds) {
+            stage = .bonus; bonusTitle = second; bodyOffset = Self.secondTitleHeight
+        }
+        let body = self.body(contained, bounds: bounds.movedDown(by: bodyOffset))
+        // Without a confident title, accept only when the body already parses
+        // as a drop panel (an applied effect or a known item, as
+        // `showsUntitledPanel` requires). Bonus, Bounty, unsupported, message
+        // and near-miss titles were already rejected above, regardless of
+        // confidence.
+        if !confident && body.effects.isEmpty && !body.entries.contains(where: { $0.item != nil }) {
+            return GearDropFrameEvidence(sourceTime: time, stage: .unknown, bounds: bounds)
+        }
         return GearDropFrameEvidence(sourceTime: time, stage: stage, bounds: bounds,
                                      entries: body.entries, unreadableRows: body.unreadable,
                                      effects: body.effects.count == 1 ? body.effects : nil,
-                                     titleLanguage: stage == .bonus ? text.bonusTitleLanguage(title.text) : nil)
+                                     titleLanguage: stage == .bonus ? text.bonusTitleLanguage(bonusTitle.text) : nil,
+                                     bodyOffset: bodyOffset)
+    }
+
+    /// When the portal itself gives no items but the Glyph hack earns bonus
+    /// items, the game shows one panel whose title has two lines: the
+    /// portal's name, then the Bonus title. On two session reports
+    /// (eight full frames at 603x1311 and the video at 602x1310)
+    /// the second line's centre sat 0.0556 to 0.0563 of the frame below the
+    /// panel's top, and the effect line and item rows sat 0.026 to 0.027
+    /// lower than in an ordinary Bonus panel. An ordinary panel's first row
+    /// is centred 0.067 below the top: a second title line is looked for
+    /// only above 0.061, about halfway, so a Bonus title where a row sits is
+    /// no title.
+    static let secondTitleBottom = 0.061
+    static let secondTitleHeight = 0.027
+
+    /// A Bonus title the read's `GameText` knows (`title` is `.bonus`: the
+    /// language's own or, as for an ordinary Bonus panel, English), at the
+    /// title floor, as the only line directly under the title band.
+    private func secondBonusTitle(_ contained: [ResultTextLine], bounds: GearDropPanelBounds) -> ResultTextLine? {
+        let second = contained.filter {
+            $0.y + $0.height / 2 >= bounds.top + 0.045 && $0.y + $0.height / 2 < bounds.top + Self.secondTitleBottom
+        }
+        guard second.count == 1, let line = second.first, line.confidence >= text.language.confidence.title,
+              text.title(line.text) == .bonus else { return nil }
+        return line
     }
 
     /// The rows and effects under the title, parsed as a panel's are.
@@ -52,6 +90,9 @@ public struct GearDropTextParser: Sendable {
                 && text.effect($0.text) != nil
         }
         body.removeAll { line in effectLines.contains(line) }
+        // A countdown of the map behind the translucent panel, such as
+        // "6d 12h", is no row: not an unreadable one, nor part of an item's.
+        body.removeAll { text.isCountdown($0.text) }
         let effects = Array(Set(effectLines.compactMap { text.effect($0.text) })).sorted()
         var rows: [Int: [ResultTextLine]] = [:]
         var unreadable = effects.count > 1 ? 1 : 0
@@ -141,6 +182,16 @@ public struct GearDropTextParser: Sendable {
         let entry = GearDropEntry(column: column, row: row, item: item,
                                   levelState: levelState, level: level, quantity: quantity)
         return entry.withRarity(entry.intrinsicRarity)
+    }
+
+    /// Whether `text` is within edit distance 3 of an English reserved panel
+    /// title ("Bonus items:" or "Bounty Claimed").
+    public static func isNearReservedTitle(_ text: String) -> Bool {
+        isNearReservedTitle(normalized: GameText.normalized(text))
+    }
+
+    private static func isNearReservedTitle(normalized: String) -> Bool {
+        distance(normalized, "bonusitems") <= 3 || distance(normalized, "bountyclaimed") <= 3
     }
 
     private static func distance(_ first: String, _ second: String) -> Int {

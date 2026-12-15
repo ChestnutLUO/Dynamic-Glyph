@@ -10,6 +10,8 @@ struct DynamicGlyphApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        AppNotificationDelegate.shared.install()
+        AppPreferences().migrateLegacyRecognitionCutsIfNeeded()
         GearExportFiles.removeStale()
         // Local only: TipKit's datastore in the app's container.
         AppTips.configure()

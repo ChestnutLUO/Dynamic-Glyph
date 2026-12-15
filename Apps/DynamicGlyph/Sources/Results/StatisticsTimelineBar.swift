@@ -55,8 +55,8 @@ struct StatisticsTimelineBar: View {
     }
 
     private var barWidth: Double { max(width - 2 * Self.inset, 0) }
-    private var showsLabels: Bool { !typeSize.isAccessibilitySize }
-    private var barTop: Double { showsLabels ? Self.labelRow + Self.labelGap : Self.handleReach }
+    private var showsZoomHeader: Bool { !typeSize.isAccessibilitySize && zoom != nil }
+    private var barTop: Double { showsZoomHeader ? Self.labelRow + Self.labelGap : Self.handleReach }
     private var shown: StatisticsSelection { draft ?? selection }
 
     private var timeline: StatisticsTimeline {
@@ -73,8 +73,8 @@ struct StatisticsTimelineBar: View {
             graphic(timeline)
             axis(timeline)
                 .padding(.top, 2)
-            if !showsLabels && !timeline.isEmpty {
-                accessibilityButtons(timeline)
+            if typeSize.isAccessibilitySize && timeline.isZoomed {
+                accessibilityZoomOutButton
                     .padding(.top, 8)
             }
         }
@@ -94,7 +94,7 @@ struct StatisticsTimelineBar: View {
     private func graphic(_ timeline: StatisticsTimeline) -> some View {
         let height = barTop + Self.barHeight + Self.tickGap + Self.tickHeight
         return ZStack(alignment: .topLeading) {
-            if showsLabels && !timeline.isEmpty {
+            if showsZoomHeader && !timeline.isEmpty {
                 labels(timeline)
             }
             drawing(timeline)
@@ -189,38 +189,7 @@ struct StatisticsTimelineBar: View {
             .padding(.leading, Self.inset + focus.minX)
             .padding(.trailing, Self.inset)
             .frame(height: Self.labelRow)
-        } else {
-            ZStack(alignment: .topLeading) {
-                ForEach(timeline.zones, id: \.kind) { zone in
-                    if let preset = zone.label {
-                        zoneLabel(preset, width: zone.width)
-                            .offset(x: Self.inset + zone.minX)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .frame(height: Self.labelRow)
         }
-    }
-
-    private func zoneLabel(_ preset: StatisticsRange.Preset, width: Double) -> some View {
-        let selected = matched == preset
-        return Button { choose(preset) } label: {
-            HStack(spacing: 5) {
-                RoundedRectangle(cornerRadius: 1).frame(width: 2, height: 12)
-                Text(preset.title)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-            .frame(maxWidth: max(width, 0), minHeight: Self.labelRow, alignment: .leading)
-            // 44 points tall to touch, without spreading the row.
-            .contentShape(Rectangle().inset(by: -11))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(preset.readoutName))
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var zoomOutButton: some View {
@@ -239,34 +208,16 @@ struct StatisticsTimelineBar: View {
         .buttonStyle(.plain)
     }
 
-    /// At accessibility sizes, under the axis: the zone labels' choices, and
-    /// Zoom out while zoomed.
-    private func accessibilityButtons(_ timeline: StatisticsTimeline) -> some View {
-        let presets = normal.zones.compactMap(\.label)
-        let buttons = Group {
-            ForEach(presets) { preset in
-                Button { choose(preset) } label: {
-                    Text(preset == .all ? preset.readoutName : preset.title)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityAddTraits(matched == preset ? .isSelected : [])
-            }
-            if timeline.isZoomed {
-                Button(action: zoomOut) {
-                    Label {
-                        Text("Zoom out", comment: "Statistics timeline: the button that shows the whole timeline again after it zoomed in around the handles.")
-                    } icon: {
-                        Image(systemName: "arrow.left.and.right")
-                    }
-                }
+    private var accessibilityZoomOutButton: some View {
+        Button(action: zoomOut) {
+            Label {
+                Text("Zoom out", comment: "Statistics timeline: the button that shows the whole timeline again after it zoomed in around the handles.")
+            } icon: {
+                Image(systemName: "arrow.left.and.right")
             }
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { buttons }.fixedSize(horizontal: true, vertical: false)
-            VStack(spacing: 8) { buttons }
-        }
         .frame(maxWidth: .infinity)
     }
 

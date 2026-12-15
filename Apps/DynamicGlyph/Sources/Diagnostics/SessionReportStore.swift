@@ -96,6 +96,20 @@ struct SessionReportStore {
         try FileManager.default.removeItem(at: report.url)
     }
 
+    /// Deletes every session's folder except `active`, the one still being
+    /// written, and returns the reports that could not be deleted. One folder
+    /// that will not go does not keep the rest.
+    func deleteAll(keeping active: String? = nil) throws -> [SessionReport] {
+        try reports().filter { $0.name != active }.filter { report in
+            do {
+                try delete(report)
+                return false
+            } catch {
+                return true
+            }
+        }
+    }
+
     /// `EvidenceWriter` writes an ISO 8601 stamp with the colons swapped for
     /// dashes, because colons are awkward in file names.
     static func startDate(of folderName: String) -> Date? {

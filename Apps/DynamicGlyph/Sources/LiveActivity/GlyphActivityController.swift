@@ -31,8 +31,37 @@ final class GlyphActivityController: ObservableObject {
     private(set) var lastUpdateMilliseconds = 0.0
 
     var onEvent: ((String) -> Void)?
+    /// What every state is built with besides its snapshot: the animation
+    /// choice, the next hack countdowns and a long cooldown's question
+    /// (`updateCountdown(_:longCooldown:alert:)`) and Show on the Island with
+    /// whether the floating window is open.
+    private var options = ActivityContentOptions()
     /// Sent with every state; see `GlyphActivityContentState.animatesUpdates`.
-    var animatesUpdates = false
+    var animatesUpdates: Bool {
+        get { options.animatesUpdates }
+        set { options.animatesUpdates = newValue }
+    }
+    /// The player's choice under Settings, Dynamic Island; kept, and applied
+    /// at once.
+    @Published var islandDisplayMode = AppPreferences().islandDisplayMode {
+        didSet {
+            AppPreferences().islandDisplayMode = islandDisplayMode
+            setOptions { $0.islandDisplayMode = islandDisplayMode }
+        }
+    }
+    /// The floating window is open, from `CaptureEngine`: Countdown only
+    /// applies only then. Opening or closing it in the middle of a hack sends
+    /// the last frame again at once, through the schedule, with the Glyphs
+    /// left out or brought back.
+    var floatingWindowOpen = false {
+        didSet {
+            guard floatingWindowOpen != oldValue else { return }
+            setOptions { $0.floatingWindowOpen = floatingWindowOpen }
+        }
+    }
+    /// The last snapshot offered, so a countdown change between frames can
+    /// be offered with it.
+    private var latest: (snapshot: GlyphDisplaySnapshot, table: GlyphTable?)?
 
     private var activity: Activity<GlyphActivityAttributes>?
     private var schedule = ActivityUpdateSchedule<GlyphActivityAttributes.ContentState>()
@@ -67,8 +96,7 @@ final class GlyphActivityController: ObservableObject {
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
-        var state = GlyphActivityAttributes.ContentState(snapshot, table: table, atUptime: now)
-        state.animatesUpdates = animatesUpdates
+        let state = options.content(snapshot, table: table, atUptime: now)
         let expiry = state.freshnessLifetime.map { snapshot.evidenceArrivalUptime + $0 }
         do {
             activity = try Activity.request(
@@ -78,6 +106,7 @@ final class GlyphActivityController: ObservableObject {
                 }))
             schedule = ActivityUpdateSchedule()
             schedule.didSend(key: state.semanticKey, at: now)
+            latest = (snapshot, table)
             lastSentKey = state.semanticKey
             lastSentCompactKey = state.compactKey
             isRunning = true
@@ -91,15 +120,27 @@ final class GlyphActivityController: ObservableObject {
     }
 
     func update(_ snapshot: GlyphDisplaySnapshot, table: GlyphTable?) {
+        update(snapshot, table: table, alert: nil)
+    }
+
+    /// Takes `snapshot` as the latest frame without offering it, for the
+    /// countdown update that follows at once to carry.
+    func takeLatest(_ snapshot: GlyphDisplaySnapshot, table: GlyphTable?) {
         guard activity != nil else { return }
+        latest = (snapshot, table)
+    }
+
+    /// `alert`: this state carries a reminder's or a question's alert.
+    private func update(_ snapshot: GlyphDisplaySnapshot, table: GlyphTable?, alert: ActivityAlert?) {
+        guard activity != nil else { return }
+        latest = (snapshot, table)
         let now = ProcessInfo.processInfo.systemUptime
-        var state = GlyphActivityAttributes.ContentState(snapshot, table: table, atUptime: now)
-        state.animatesUpdates = animatesUpdates
+        let state = options.content(snapshot, table: table, atUptime: now)
         let expiry = state.freshnessLifetime.map { snapshot.evidenceArrivalUptime + $0 }
         let pace: ActivityUpdateSchedule<GlyphActivityAttributes.ContentState>.Pace =
             snapshot.state == .input ? .input : state.gear?.state == .watching ? .watching : .standard
         guard let delay = schedule.offer(state, key: state.semanticKey, freshUntil: expiry, at: now,
-                                         pace: pace) else {
+                                         pace: pace, alert: alert) else {
             flushTask?.cancel()
             flushTask = nil
             return
@@ -110,6 +151,92 @@ final class GlyphActivityController: ObservableObject {
             return
         }
         flush(at: now)
+    }
+
+    /// The next hack countdowns or a long cooldown's question changed
+    /// (`HackCountdownPresenter` says when), or an alert is due. Offered at
+    /// once with the last snapshot, through the same schedule as every frame,
+    /// so between changes no update is sent for them: the system draws the
+    /// times and bars. An alert makes the update an alerting one, which opens
+    /// the Island by itself; the schedule sends it at once and never drops
+    /// it. Without a running activity there is no alert.
+    ///
+    /// The question's answer shows for a few seconds and goes again: both are
+    /// moments of the presenter's clock, sent here like any countdown change,
+    /// so this stays the only sender of updates.
+    func updateCountdown(_ countdown: IslandCountdown?, longCooldown: LongCooldownDisplay?, alert: ActivityAlert?) {
+        guard countdown != options.countdown || longCooldown != options.longCooldown || alert != nil else { return }
+        options.countdown = countdown
+        options.longCooldown = longCooldown
+        guard activity != nil, let latest else { return }
+        update(latest.snapshot, table: latest.table, alert: alert)
+    }
+
+    /// Changes Show on the Island's part of the options, and offers the last
+    /// frame again when that changes whether the Island leaves the Glyphs
+    /// out. Between hacks the content's key is unchanged and nothing is sent;
+    /// in the middle of a hack the frame carries the countdown as the plan
+    /// last released it, so nothing a countdown caused is pushed, and no
+    /// alert.
+    private func setOptions(_ change: (inout ActivityContentOptions) -> Void) {
+        let hidGlyphs = options.hidesGlyphs
+        change(&options)
+        guard options.hidesGlyphs != hidGlyphs else { return }
+        log("Show on the Island: Glyphs \(options.hidesGlyphs ? "left out" : "shown") "
+            + "(\(options.islandDisplayMode.rawValue), window \(options.floatingWindowOpen ? "open" : "closed"))")
+        guard activity != nil, let latest else { return }
+        update(latest.snapshot, table: latest.table, alert: nil)
+    }
+
+    /// Shown on Apple Watch and in the Lock Screen's banner where there is
+    /// no Island; the Island opens by itself and the sound plays.
+    private func alertConfiguration(_ alert: ActivityAlert) -> AlertConfiguration {
+        switch alert {
+        case .shortCooldown(let secondsBefore):
+            return reminderAlert(secondsBefore: secondsBefore)
+        case .longCooldownQuestion(let kind):
+            return questionAlert(kind: kind)
+        }
+    }
+
+    /// A long cooldown's question as it first shows. Never sent again when
+    /// the question comes back after a hack, and no alert at the cooldown's
+    /// end: the reminder the player sets is the system's own.
+    private func questionAlert(kind: CountdownKind) -> AlertConfiguration {
+        switch kind {
+        case .drone:
+            return AlertConfiguration(
+                title: LocalizedStringResource("Drone cooldown found",
+                                               comment: "Title of the alert that opens the Dynamic Island with a long cooldown's question: the drone's move timer was read."),
+                body: LocalizedStringResource("Remind you when the drone can move?",
+                                              comment: "Body of the alert that opens the Dynamic Island with the drone cooldown's question; the buttons are on the Island and the Lock Screen."),
+                sound: .default)
+        case .burnout:
+            return AlertConfiguration(
+                title: LocalizedStringResource("Portal burnout found",
+                                               comment: "Title of the alert that opens the Dynamic Island with a long cooldown's question: the game said a portal burned out and when it resets."),
+                body: LocalizedStringResource("Remind you when the portal resets?",
+                                              comment: "Body of the alert that opens the Dynamic Island with a burned-out portal's question; the buttons are on the Island and the Lock Screen."),
+                sound: .default)
+        case .portal:
+            return AlertConfiguration(
+                title: LocalizedStringResource("Long cooldown found",
+                                               comment: "Title of the alert that opens the Dynamic Island with a long cooldown's question, for a cooldown with no name of its own."),
+                body: LocalizedStringResource("Remind you when it ends?",
+                                              comment: "Body of the alert that opens the Dynamic Island with a long cooldown's question; the buttons are on the Island and the Lock Screen."),
+                sound: .default)
+        }
+    }
+
+    /// The next hack reminder. A reminder held until its countdown ended is
+    /// never sent (`CountdownDisplayPlan`), so there are always seconds left.
+    private func reminderAlert(secondsBefore: Int) -> AlertConfiguration {
+        AlertConfiguration(
+            title: LocalizedStringResource("Portal cooldown ending",
+                                           comment: "Title of the next hack reminder's alert, which opens the Dynamic Island shortly before a portal can be hacked again."),
+            body: LocalizedStringResource("You can hack again in \(secondsBefore) seconds.",
+                                          comment: "Body of the next hack reminder's alert. The placeholder is the lead the player chose, 3 to 15."),
+            sound: .default)
     }
 
     /// Sends the pending state if it is due. While an update is still with the
@@ -125,9 +252,20 @@ final class GlyphActivityController: ObservableObject {
         lastSentKey = update.key
         lastSentCompactKey = compactKey
         let staleDate = update.freshUntil.map { Date().addingTimeInterval($0 - now) }
+        var sentAlert = update.alert
+        // A question hidden again before its alert went out, as when a hack
+        // began in between, must not alert for content without it.
+        if case .longCooldownQuestion = sentAlert, update.content.longCooldown?.phase != .asking { sentAlert = nil }
+        let alert = sentAlert.map(alertConfiguration)
+        switch sentAlert {
+        case .shortCooldown: log("next hack reminder alert")
+        case .longCooldownQuestion: log("long cooldown question alert")
+        case nil: break
+        }
         let activityID = activity.id
         Task {
-            await activity.update(ActivityContent(state: update.content, staleDate: staleDate))
+            await activity.update(ActivityContent(state: update.content, staleDate: staleDate),
+                                  alertConfiguration: alert)
             await MainActor.run { self.updateFinished(activityID: activityID, sentAt: now) }
         }
     }
@@ -161,6 +299,7 @@ final class GlyphActivityController: ObservableObject {
         schedule = ActivityUpdateSchedule()
         lastSentKey = nil
         lastSentCompactKey = nil
+        latest = nil
         flushTask?.cancel()
         flushTask = nil
         status = "Live Activity off"
@@ -170,56 +309,5 @@ final class GlyphActivityController: ObservableObject {
 
     private func log(_ message: String) {
         onEvent?("activity: \(message)")
-    }
-}
-
-extension GlyphActivityAttributes.ContentState {
-    /// The one place a tile becomes a payload slot, so the row and the guidance
-    /// window cannot end up describing the same slot differently.
-    static func slot(_ style: TileStyle, table: GlyphTable?) -> Slot {
-        switch style {
-        case .confirmed(let id):
-            return Slot(provenance: .observed, name: id.name, shape: table?.path(for: id)?.encoded)
-        case .observing(let id):
-            return Slot(provenance: .observing, name: id.name, shape: table?.path(for: id)?.encoded)
-        case .inferred(let id):
-            return Slot(provenance: .uncertain, name: id.name, shape: table?.path(for: id)?.encoded)
-        case .predicted(let id):
-            return Slot(provenance: .predicted, name: id.name, shape: table?.path(for: id)?.encoded)
-        case .alternatives(let count):
-            return Slot(provenance: .predicted,
-                        name: String(localized: "\(count) options",
-                                     comment: "Island slot caption: this many Glyphs could still fill the slot."),
-                        shape: nil)
-        case .uncertain: return Slot(provenance: .uncertain, name: nil, shape: nil)
-        case .missing: return Slot(provenance: .missing, name: nil, shape: nil)
-        case .pending: return Slot(provenance: .pending, name: nil, shape: nil)
-        }
-    }
-
-    /// Built from the same snapshot and the same tile mapping every other
-    /// surface uses, so the Island cannot show a different reading of the model.
-    init(_ snapshot: GlyphDisplaySnapshot, table: GlyphTable?,
-         atUptime now: Double = ProcessInfo.processInfo.systemUptime) {
-        let slots = snapshot.tileStyles.enumerated().map { index, style in
-            var slot = Self.slot(style, table: table)
-            slot.inputCheck = snapshot.inputCheckDisplay(for: index, atUptime: now)
-            return slot
-        }
-        let guidance = snapshot.isStale(atUptime: now, threshold: 1.5) ? nil : snapshot.upcomingGuidance()
-        var provisional = false
-        if case .provisionalOnly = snapshot.acceptance { provisional = true }
-        self.init(slots: slots, phase: snapshot.state.rawValue,
-                  statusLine: snapshot.statusLine(atUptime: now),
-                  predictionState: snapshot.outlook.state.rawValue,
-                  candidateCount: snapshot.outlook.candidateCount,
-                  expectedSlotCount: snapshot.expectedSlotCount,
-                  upcoming: guidance?.styles.map { Self.slot($0, table: table) } ?? [],
-                  inputSlotNumber: guidance.map { $0.firstSlotIndex + 1 },
-                  indicatorsObstructed: snapshot.indicatorsObstructed,
-                  statusTone: (snapshot.visibleGear(atUptime: now)?.tone ?? snapshot.displayStatus(atUptime: now).tone).rawValue,
-                  hackID: snapshot.hackID, revision: snapshot.revision,
-                  isProvisional: provisional)
-        gear = snapshot.visibleGear(atUptime: now)
     }
 }

@@ -107,7 +107,9 @@ enum GearExport {
         var exported: [Exported] = []
         for record in snapshot.records {
             guard let summary = record.summary else { counts.skipped += 1; continue }
-            guard summary.isClosed else { counts.inProgress += 1; continue }
+            // A hack whose portal level is still read would go out with the
+            // level, faction and alignment blank.
+            guard summary.isClosed, !record.portalLevelAwaited else { counts.inProgress += 1; continue }
             exported.append(Exported(key: record.id, date: record.date, content: .hack(summary, record)))
         }
         for record in snapshot.drops {
@@ -244,6 +246,14 @@ enum GearExport {
         default: counts.unavailable += 1
         }
         if let summary = reading.summary, !summary.panelsReadInFull { counts.partlyRead += 1 }
+    }
+
+    /// How many rows a record with this gear reading takes: one for each
+    /// item, one for a panel with none, and one for a record with no panels
+    /// or no reading at all.
+    static func rowCount(_ summary: GearDropSummary?) -> Int {
+        guard let summary, !summary.panels.isEmpty else { return 1 }
+        return summary.panels.reduce(0) { $0 + max(1, $1.entries.count) }
     }
 
     private static func rows(for record: Exported, place: (session: Int, order: Int), snapshot: Snapshot,

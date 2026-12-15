@@ -25,6 +25,10 @@ final class HackResults: ObservableObject {
     @Published var keepsResults: Bool {
         didSet { preferences.keepsHackResults = keepsResults }
     }
+    /// Whether kept results older than 90 days, and those beyond 1,000 of
+    /// each kind, are deleted. Changed through `setLimits`.
+    @Published private(set) var limitsAge: Bool
+    @Published private(set) var limitsCount: Bool
     /// The tester switch. Capture also needs session logs and result reading.
     @Published var readsGear: Bool {
         didSet { preferences.readsGearDrops = readsGear }
@@ -57,10 +61,16 @@ final class HackResults: ObservableObject {
     /// What the store holds, without this run's unsaved hacks: the facts the
     /// tips and the review prompt count.
     var savedRecords: [HackResultRecord] { saved }
-    var retention: HackResultStore.Retention { store?.retention ?? HackResultStore.Retention() }
+    var retention: HackResultStore.Retention { .init(limitsAge: limitsAge, limitsCount: limitsCount) }
+    /// What Statistics needs to know whether the oldest day kept is whole.
+    var keeping: StatisticsHistory.Keeping {
+        .init(retention: retention, trimmed: preferences.resultsTrimmedThrough)
+    }
 
     private let preferences: AppPreferences
-    private var store: HackResultStore?
+    private var store: HackResultStore? {
+        didSet { configureStore() }
+    }
     /// Opens the store again, syncing or not; nil where it can't be reopened.
     private let reopen: (@MainActor (Bool) -> (store: HackResultStore?, error: Error?))?
     private var remoteChanges: AnyCancellable?
@@ -97,6 +107,14 @@ final class HackResults: ObservableObject {
     /// Gear for these hacks is ignored: it arrived once already, or its
     /// result was cleared. Late OCR cannot bring either back.
     private var closedGearKeys: Set<String> = []
+    /// Hacks whose gear came before its portal level, which is still read.
+    /// In memory only: after a relaunch a level that never came is missing,
+    /// as when its read fails.
+    private var awaitedLevels: Set<String> = []
+    /// Hacks whose level update has come, so a late `awaited` is ignored.
+    private var settledLevels: Set<String> = []
+    /// A level that came before its gear, written onto the gear when it comes.
+    private var earlyLevels: [String: PortalLevelEstimate] = [:]
     private var savedDrops: [GearDropRecord] = [] {
         didSet { savedRevision += 1 }
     }
@@ -116,10 +134,13 @@ final class HackResults: ObservableObject {
         self.now = now
         readsResults = preferences.readsHackResults
         keepsResults = preferences.keepsHackResults
+        limitsAge = preferences.limitsResultAge
+        limitsCount = preferences.limitsResultCount
         readsGear = preferences.readsGearDrops
         savesGearPictures = preferences.savesGearPictures
         syncsWithICloud = preferences.syncsHackResults
         if let storageError { problem = Self.unavailable(storageError) }
+        configureStore()
         do {
             try store?.prune(now: now())
             saved = try store?.records() ?? []
@@ -188,11 +209,11 @@ final class HackResults: ObservableObject {
         log.record(summary)
         if summary.isClosed, keepsResults, let store {
             do {
-                try store.save(summary, key: key, date: date, now: now())
+                let removedOthers = try store.save(summary, key: key, date: date, now: now())
                 persistedKeys.insert(key)
                 // Gear that arrived first is saved with the result that owns it.
                 if let attachment = gear[key] { try store.saveGear(attachment, key: key, date: date) }
-                try readSaved(from: store)
+                if removedOthers { try readSaved(from: store) } else { try refreshSaved(hack: key, from: store) }
             } catch {
                 report(error)
             }
@@ -205,16 +226,59 @@ final class HackResults: ObservableObject {
     func receiveGear(_ attachment: HackGearAttachment) {
         let key = "\(launchID.uuidString)/\(attachment.runKey)"
         guard closedGearKeys.insert(key).inserted else { return }
+        var attachment = attachment
+        if attachment.portalLevel == nil, let level = earlyLevels.removeValue(forKey: key) {
+            attachment.portalLevel = level
+        }
         gear[key] = attachment
         if let store, saved.contains(where: { $0.id == key }) {
             do {
                 try store.saveGear(attachment, key: key, date: dates[key] ?? now())
-                saved = try store.records()
+                try refreshSaved(hack: key, from: store)
             } catch {
                 report(error)
             }
         }
         rebuild()
+    }
+
+    /// A hack's portal level that follows its gear. The level is written
+    /// onto the gear this run received, saved or not, in place: the same
+    /// record, its items, flags and date as they were. Nothing is written for
+    /// gear that was cleared or deleted, nor over a level the gear already
+    /// has; capture having stopped doesn't matter.
+    func receiveGearLevel(_ update: HackGearLevelUpdate) {
+        let key = "\(launchID.uuidString)/\(update.runKey)"
+        // Gear here, or still to come: not cleared or deleted.
+        let gearExpected = gear[key] != nil || !closedGearKeys.contains(key)
+        switch update.state {
+        case .awaited:
+            guard gearExpected, !settledLevels.contains(key) else { return }
+            awaitedLevels.insert(key)
+        case .read(let level):
+            settledLevels.insert(key)
+            awaitedLevels.remove(key)
+            if let level, gearExpected {
+                if gear[key] == nil { earlyLevels[key] = level } else { writeLevel(level, key: key) }
+            }
+        }
+        rebuild()
+    }
+
+    private func writeLevel(_ level: PortalLevelEstimate, key: String) {
+        guard var attachment = gear[key], attachment.portalLevel == nil,
+              saved.first(where: { $0.id == key })?.gear?.portalLevel == nil else { return }
+        attachment.portalLevel = level
+        gear[key] = attachment
+        // `saveGear` writes only for a saved result, so it can't bring back a
+        // hack deleted meanwhile, here or on another iPhone.
+        guard let store, saved.contains(where: { $0.id == key }) else { return }
+        do {
+            try store.saveGear(attachment, key: key, date: dates[key] ?? now())
+            try refreshSaved(hack: key, from: store)
+        } catch {
+            report(error)
+        }
     }
 
     /// A drop group no Glyph hack claimed. Saved at once while keeping is on:
@@ -225,8 +289,11 @@ final class HackResults: ObservableObject {
         let record = GearDropRecord(id: key, date: now(), drop: drop)
         if keepsResults, let store {
             do {
-                try store.saveDrop(drop, key: key, date: record.date, now: now())
-                try readSaved(from: store)
+                if try store.saveDrop(drop, key: key, date: record.date, now: now()) {
+                    try readSaved(from: store)
+                } else {
+                    try refreshSaved(drop: key, from: store)
+                }
                 rebuild()
                 return
             } catch {
@@ -256,6 +323,8 @@ final class HackResults: ObservableObject {
         let openKeys = Set(open.map(storageKey))
         closedGearKeys.formUnion(closedKeys)
         gear = gear.filter { openKeys.contains($0.key) }
+        awaitedLevels.formIntersection(openKeys)
+        earlyLevels = earlyLevels.filter { openKeys.contains($0.key) }
         rebuild()
     }
 
@@ -282,6 +351,8 @@ final class HackResults: ObservableObject {
         closedGearKeys.formUnion(hackKeys)
         closedDropKeys.formUnion(drops)
         gear = gear.filter { !hackKeys.contains($0.key) }
+        awaitedLevels.subtract(hackKeys)
+        earlyLevels = earlyLevels.filter { !hackKeys.contains($0.key) }
         // rebuild() shows this run's unsaved hacks from the log.
         let kept = log.entries.filter { !hackKeys.contains(storageKey($0)) }
         log = HackResultLog()
@@ -294,6 +365,48 @@ final class HackResults: ObservableObject {
         var errorDescription: String? {
             String(localized: "Saved results can't be reached on this iPhone right now.",
                    comment: "Statistics page: deleting selected history failed because the results store couldn't be opened.")
+        }
+    }
+
+    /// Turns the 90-day or the 1,000 limit on or off, at once. Turning one on
+    /// deletes now what it no longer allows, also from iCloud and the
+    /// player's other iPhones while sync is on: ask first (`wouldRemove`).
+    /// The store is read again only when that deleted something.
+    func setLimits(age: Bool, count: Bool) {
+        guard age != limitsAge || count != limitsCount else { return }
+        let tightens = (age && !limitsAge) || (count && !limitsCount)
+        limitsAge = age
+        limitsCount = count
+        preferences.limitsResultAge = age
+        preferences.limitsResultCount = count
+        store?.retention = retention
+        // Relaxing a limit removes nothing, so what was read stays right and
+        // a long history isn't read again on the main thread.
+        guard tightens, let store else { return }
+        do {
+            if try store.prune(now: now()) { reload() }
+        } catch {
+            report(error)
+            reload()
+        }
+    }
+
+    /// Whether `retention` would delete a saved hack or drop now.
+    func wouldRemove(under retention: HackResultStore.Retention) -> Bool {
+        let date = now()
+        func removes(_ dates: [Date]) -> Bool {
+            retention.maximumCount.map { dates.count > $0 } == true
+                || dates.contains { retention.isTooOld($0, now: date) }
+        }
+        return removes(saved.map(\.date)) || removes(savedDrops.map(\.date))
+    }
+
+    /// The store prunes by the player's limits, and its trims are kept for
+    /// Statistics.
+    private func configureStore() {
+        store?.retention = retention
+        store?.onTrim = { [preferences] trim in
+            preferences.resultsTrimmedThrough = preferences.resultsTrimmedThrough.merged(with: trim)
         }
     }
 
@@ -315,6 +428,28 @@ final class HackResults: ObservableObject {
     private func readSaved(from store: HackResultStore) throws {
         saved = try store.records()
         savedDrops = try store.drops()
+    }
+
+    /// After a write that removed nothing else: the store's copy of one hack
+    /// or drop takes its place, newest first, so a long history kept isn't
+    /// read again in full after every hack.
+    private func refreshSaved(hack key: String, from store: HackResultStore) throws {
+        saved = Self.replacing(key, with: try store.record(key: key), in: saved, date: \.date)
+    }
+
+    private func refreshSaved(drop key: String, from store: HackResultStore) throws {
+        savedDrops = Self.replacing(key, with: try store.drop(key: key), in: savedDrops, date: \.date)
+    }
+
+    private static func replacing<Record: Identifiable>(_ key: Record.ID, with record: Record?, in records: [Record],
+                                                        date: KeyPath<Record, Date>) -> [Record] {
+        var records = records
+        records.removeAll { $0.id == key }
+        if let record {
+            let index = records.firstIndex { $0[keyPath: date] < record[keyPath: date] } ?? records.endIndex
+            records.insert(record, at: index)
+        }
+        return records
     }
 
     /// Every Core Data store in the app posts remote changes, TipKit's
@@ -354,11 +489,13 @@ final class HackResults: ObservableObject {
         let unsaved = log.entries.compactMap { summary -> HackResultRecord? in
             let key = storageKey(summary)
             guard !savedKeys.contains(key), !persistedKeys.contains(key) else { return nil }
-            return HackResultRecord(id: key, date: dates[key] ?? now(), summary: summary, gear: gear[key])
+            return HackResultRecord(id: key, date: dates[key] ?? now(), summary: summary, gear: gear[key],
+                                    portalLevelAwaited: awaitedLevels.contains(key))
         }
         let stored = saved.map { record -> HackResultRecord in
             var record = record
             record.gear = record.gear ?? gear[record.id]
+            record.portalLevelAwaited = awaitedLevels.contains(record.id)
             return record
         }
         records = (unsaved + stored).sorted { $0.date > $1.date }

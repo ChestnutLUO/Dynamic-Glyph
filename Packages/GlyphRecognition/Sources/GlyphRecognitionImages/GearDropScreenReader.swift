@@ -96,11 +96,16 @@ public struct GearDropScreenReader: Sendable {
 
     static let titleFamilies = [["zh-Hant", "zh-Hans", "en-US"], ["ja-JP", "en-US"], ["ko-KR", "en-US"]]
 
+    /// `bounds`, here and in a row's reread, are the body's
+    /// (`GearDropFrameEvidence.bodyBounds`): the panel's, or one title line
+    /// lower under a two-line title.
     func rowPositions(in lines: [ResultTextLine], bounds: GearDropPanelBounds) -> Set<Int> {
         let text = logic.text(language)
+        // A countdown of the map behind the panel is no row (`isCountdown`).
         let observed = lines.filter {
             $0.y + $0.height / 2 >= bounds.top + 0.045 && $0.y >= bounds.top
                 && $0.y + $0.height <= bounds.bottom + 0.003 && text.effect($0.text) == nil
+                && !text.isCountdown($0.text)
         }.compactMap { logic.position($0, bounds) }
         // Whole-panel OCR can omit one column entirely. Its neighbour still
         // establishes a physical row; the other crop must read its own item.
@@ -134,7 +139,10 @@ public struct GearDropScreenReader: Sendable {
                           width: (right - left) * Double(image.width),
                           height: (bottom - top) * Double(image.height)).integral
         let recognized = try recognize(image, rect: rect, languages: itemLanguages, purpose: .row)
-        var fragments = recognized.filter { logic.position($0.line, bounds) == position }
+        // A countdown of the map behind the panel would spoil the item's name.
+        let text = logic.text(language)
+        var fragments = recognized
+            .filter { logic.position($0.line, bounds) == position && !text.isCountdown($0.line.text) }
             .sorted { $0.line.x < $1.line.x }
         guard !fragments.isEmpty,
               fragments.allSatisfy({ $0.line.confidence >= language.confidence.line }) else { return nil }
@@ -198,6 +206,17 @@ public struct GearDropScreenReader: Sendable {
     func recoverTitle(bounds: GearDropPanelBounds, sourceTime: Double,
                       memory: GearTitleLanguageMemory?, passes: Int? = nil,
                       recognize: ([String]) throws -> [ResultTextLine]) throws -> [ResultTextLine] {
+        var observed: [[ResultTextLine]] = []
+        return try recoverTitle(bounds: bounds, sourceTime: sourceTime, memory: memory, passes: passes,
+                                observed: &observed, recognize: recognize)
+    }
+
+    /// `recoverTitle`, recording each pass's title-band lines in `observed`
+    /// so an unconfident title fallback can inspect every family that ran.
+    func recoverTitle(bounds: GearDropPanelBounds, sourceTime: Double,
+                      memory: GearTitleLanguageMemory?, passes: Int? = nil,
+                      observed: inout [[ResultTextLine]],
+                      recognize: ([String]) throws -> [ResultTextLine]) throws -> [ResultTextLine] {
         // A Chinese/Japanese game can have an English portal name. CJK-first
         // OCR can score that heading at 0.3 even when it reads every letter.
         // English-first recovery must discard its item reads: those same
@@ -211,12 +230,39 @@ public struct GearDropScreenReader: Sendable {
                     && $0.x >= 0.025 && $0.x + $0.width <= 0.98
                     && $0.y + $0.height / 2 < bounds.top + 0.045
             }
+            observed.append(recovered)
             guard recovered.count == 1, recovered[0].confidence >= 0.7 else { continue }
             memory?.remember(languages, at: sourceTime)
             return recovered
         }
         memory?.remember(nil, at: sourceTime)
         return []
+    }
+
+    /// When no title pass reached 0.7, chooses one present non-reserved title
+    /// line for the body-backed portal rule (`GearDropTextParser.read`). Any
+    /// pass seeing a Bonus, Bounty (in any language), unsupported, message or
+    /// near-reserved title vetoes the fallback, so a low-confidence Bonus or
+    /// Bounty panel is never taken for a portal panel.
+    static func unconfidentTitleFallback(in passes: [[ResultTextLine]],
+                                         text: any GameTextMatching) -> ResultTextLine? {
+        for pass in passes {
+            for line in pass {
+                let normalized = GameText.normalized(line.text)
+                if text.title(line.text) != .other
+                    || GameText.allBountyTitles.contains(normalized)
+                    || GearDropTextParser.isNearReservedTitle(line.text) {
+                    return nil
+                }
+            }
+        }
+        var best: ResultTextLine?
+        for pass in passes where pass.count == 1 {
+            let candidate = pass[0]
+            guard !GameText.normalized(candidate.text).isEmpty else { continue }
+            if best == nil || candidate.confidence > best!.confidence { best = candidate }
+        }
+        return best
     }
 
     /// True unless the lines hold exactly one title-zone line at 0.7 or more,
@@ -256,15 +302,25 @@ public struct GearDropScreenReader: Sendable {
         let untitledPanel: Bool
     }
 
+    /// Per-frame cache of title-zone OCR passes keyed by language list, so an
+    /// alternative-language sweep never repeats a title pass already run on the
+    /// same frame. Discarded when `reading(...)` returns.
+    private final class TitlePassCache {
+        var passes: [[String]: [ResultTextLine]] = [:]
+    }
+
     /// `retries` off reads the panel once, with no row rereads, except:
     /// - with `rereadsUnreadableRows`, one reread of each row the panel read
-    ///   left unparsed (`rereadPositions`);
-    /// - a missing or unclear title gets one title-recovery pass, in one
-    ///   language family (`recoverTitle(passes: 1)`), as earlier versions always
-    ///   did with every family: a CJK-only portal name is otherwise never read.
+    ///   left unparsed, or whose levelled item's level it left unread
+    ///   (`RowRereads.unparsed`);
+    /// - a missing or unclear title gets one title-recovery pass on the title
+    ///   zone (`titleZoneRect`), in one language family (`recoverTitle(passes: 1)`),
+    ///   as earlier versions always did with every family: a CJK-only portal name is
+    ///   otherwise never read.
     private func readPanel(_ image: CGImage, bounds: GearDropPanelBounds, sourceTime: Double,
                            titleMemory: GearTitleLanguageMemory? = nil, retries: Bool = true,
-                           rereadsUnreadableRows: Bool = false) throws -> PanelRead {
+                           rereadsUnreadableRows: Bool = false, allowsUnconfidentTitle: Bool = true,
+                           titleCache: TitlePassCache? = nil) throws -> PanelRead {
         let rect = CGRect(x: Double(image.width) * 0.035, y: bounds.top * Double(image.height),
                           width: Double(image.width) * 0.93,
                           height: (bounds.bottom - bounds.top) * Double(image.height)).integral
@@ -281,41 +337,43 @@ public struct GearDropScreenReader: Sendable {
         let titleFloor = language.confidence.title
         if titles.count == 1, titles[0].confidence >= titleFloor { titleMemory?.remember(nil, at: sourceTime) }
         if titles.isEmpty || (titles.count == 1 && titles[0].confidence < titleFloor) {
-            // A portal name can be CJK even with English game UI. Retry
-            // only a missing or low-confidence title from this same frame.
-            // Multiple title lines remain ambiguous; a retry must still pass
-            // the parser's title confidence and exclusion checks.
-            // Keep the panel context: cropping to the title alone lowers
-            // Vision confidence on short CJK names. Discard every fallback
-            // item read. Try each language family in a bounded order;
-            // stop at the first single, confident title. The scheduled read
-            // still owns the OCR lane for the entire operation.
-            // Up to four passes per unclear title (three in English). Try the
-            // last successful family first, then the others if its script changes.
-            // Without retries (Low Power Mode, a hot phone) only the first of
-            // those, and only for a panel with an unclear title: its panel-crop
-            // pass, then, only if that finds no single confident title, one
-            // pass in the same family on the title zone with a 0.03 margin
-            // (`titleZoneRect`). On a Mac the panel crop lost a CJK-only
-            // portal name that crop read. At most two passes more; with
-            // retries, every family reads the panel crop only, as before.
+            // A portal name can be CJK even with English game UI. Retry only a
+            // missing or low-confidence title from this same frame, using the
+            // title zone with a 0.03 margin (`titleZoneRect`), which avoids
+            // re-reading item rows and outperformed the full panel crop on
+            // CJK-only names. Try each language family in a bounded order; stop
+            // at the first single title at 0.7 or more. Without retries (Low
+            // Power Mode, a hot phone), try only the first family (at most one
+            // title pass). If no family reaches 0.7 (Vision scores many CJK
+            // portal names at 0.5 on both crops), pass one present non-reserved
+            // title line to the parser when allowed; the parser accepts it only
+            // when the body already parses as a drop panel.
+            let zone = Self.titleZoneRect(rect, bounds: bounds, imageHeight: image.height)
+            var observed: [[ResultTextLine]] = []
             let recovered = try recoverTitle(bounds: bounds, sourceTime: sourceTime, memory: titleMemory,
-                                             passes: retries ? nil : 1) { languages in
-                let panel = try recognize(image, rect: rect, languages: languages, purpose: .title,
-                                          bounds: bounds).map(\.line)
-                guard !retries, Self.needsTitleFallback(panel, bounds: bounds) else { return panel }
-                let zone = Self.titleZoneRect(rect, bounds: bounds, imageHeight: image.height)
-                return try recognize(image, rect: zone, languages: languages, purpose: .title, bounds: bounds).map(\.line)
+                                             passes: retries ? nil : 1, observed: &observed) { languages in
+                if let cached = titleCache?.passes[languages] { return cached }
+                let read = try recognize(image, rect: zone, languages: languages, purpose: .title,
+                                         bounds: bounds).map(\.line)
+                titleCache?.passes[languages] = read
+                return read
             }
+            lines.removeAll { titles.contains($0) }
             if !recovered.isEmpty {
-                lines.removeAll { titles.contains($0) }
                 lines += recovered
+            } else if allowsUnconfidentTitle,
+                      let fallback = Self.unconfidentTitleFallback(in: [titles] + observed, text: logic.text(language)) {
+                lines.append(fallback)
             }
         }
         let parser = logic.textParser(language)
         let evidence = parser.read(lines: lines, bounds: bounds, at: sourceTime)
         let untitledPanel = evidence.stage == .unknown
             && parser.showsUntitledPanel(lines: lines, bounds: bounds, at: sourceTime)
+        // Rows, rereads, meters, quantity colours and the localized-name check
+        // are placed from the body's top: one title line lower when the Bonus
+        // title sits under the portal's name (`bodyOffset`).
+        let body = bounds.movedDown(by: evidence.bodyOffset)
         var rowEntries = evidence.entries
         var unreadableRows = evidence.unreadableRows
         let scope: RowRereads? = retries ? (lean ? .lean : .unresolved) : rereadsUnreadableRows ? .unparsed : nil
@@ -323,11 +381,11 @@ public struct GearDropScreenReader: Sendable {
             // Red quantities and unresolved rows are fragile in whole-panel
             // OCR. Retry each physical position at most once, within this same
             // frame/read. A retry is not another tracker vote.
-            let observed = rowPositions(in: lines, bounds: bounds)
+            let observed = rowPositions(in: lines, bounds: body)
             var colours: [Int: Bool?] = [:]
             func multiplied(_ entry: GearDropEntry) -> Bool? {
                 if let known = colours[entry.position] { return known }
-                let colour = quantityColor(of: entry, lines: recognized, bounds: bounds, image: image).multiplied
+                let colour = quantityColor(of: entry, lines: recognized, bounds: body, image: image).multiplied
                 colours[entry.position] = colour
                 return colour
             }
@@ -343,20 +401,20 @@ public struct GearDropScreenReader: Sendable {
             }
             for position in positions {
                 let original = rowEntries.first { $0.position == position }
-                guard let recovered = try itemRow(image, bounds: bounds, position: position, original: original) else { continue }
+                guard let recovered = try itemRow(image, bounds: body, position: position, original: original) else { continue }
                 if original == nil { unreadableRows = max(0, unreadableRows - 1) }
                 rowEntries.removeAll { $0.position == position }
                 rowEntries.append(recovered.entry)
-                recognized.removeAll { logic.position($0.line, bounds) == position }
+                recognized.removeAll { logic.position($0.line, body) == position }
                 recognized += recovered.lines
-                lines.removeAll { logic.position($0, bounds) == position }
+                lines.removeAll { logic.position($0, body) == position }
                 lines += recovered.lines.map(\.line)
             }
         }
         let entries = rowEntries.sorted { $0.position < $1.position }.map { entry -> GearDropEntry in
             if let rarity = entry.intrinsicRarity { return entry.withRarity(rarity) }
             guard entry.hasRarityMeter else { return entry }
-            let centerY = bounds.top + 0.067 + Double(entry.row) * 0.036
+            let centerY = body.top + 0.067 + Double(entry.row) * 0.036
             let meter = CGRect(x: (0.123 + Double(entry.column) * 0.465) * Double(image.width),
                 y: (centerY - 0.013) * Double(image.height),
                 width: 0.074 * Double(image.width), height: 0.026 * Double(image.height)).integral
@@ -367,22 +425,23 @@ public struct GearDropScreenReader: Sendable {
                 return entry.withRarity(.unreadable)
             }
             return entry.withRarity(GearRarityReader().read(pixels) ?? .unreadable)
-        }.map { quantityColor(of: $0, lines: recognized, bounds: bounds, image: image) }
+        }.map { quantityColor(of: $0, lines: recognized, bounds: body, image: image) }
         let result = GearDropFrameEvidence(sourceTime: sourceTime, stage: evidence.stage, bounds: bounds,
             entries: entries, unreadableRows: unreadableRows, effects: evidence.effects,
-            titleLanguage: evidence.titleLanguage)
+            titleLanguage: evidence.titleLanguage, bodyOffset: evidence.bodyOffset)
         // Compare the same OCR fragments without English's confidence floor:
         // a low-confidence English name still isn't localized evidence.
         let text = logic.text(language)
-        let body = lines.filter { line in
+        let bodyLines = lines.filter { line in
             line.y >= bounds.top && line.y + line.height <= bounds.bottom + 0.003
                 && line.x >= 0.025 && line.x + line.width <= 0.98
-                && line.y + line.height / 2 >= bounds.top + 0.045
-                && !(line.y + line.height / 2 < bounds.top + 0.09
+                && line.y + line.height / 2 >= body.top + 0.045
+                && !(line.y + line.height / 2 < body.top + 0.09
                     && line.confidence >= language.confidence.title && text.effect(line.text) != nil)
+                && !text.isCountdown(line.text)
         }
-        let rows = Dictionary(grouping: body.compactMap { line -> (Int, ResultTextLine)? in
-            guard let position = logic.position(line, bounds) else { return nil }
+        let rows = Dictionary(grouping: bodyLines.compactMap { line -> (Int, ResultTextLine)? in
+            guard let position = logic.position(line, body) else { return nil }
             return (position, line)
         }, by: { $0.0 })
         let english = logic.textParser(.english)
@@ -403,10 +462,15 @@ public struct GearDropScreenReader: Sendable {
         /// A row with no entry, no name or no level, or a quantity not
         /// clearly white.
         case unresolved
-        /// Only a row the panel read left without an entry, and only when it
-        /// counted an unreadable row: the one reread kept when constrained
-        /// (Low Power Mode, a hot phone), where a missing row costs the drop
-        /// an item but each extra crop costs a whole OCR pass.
+        /// The rereads kept when constrained (Low Power Mode, a hot phone),
+        /// where each extra crop costs a whole OCR pass: a row the panel read
+        /// left without an entry, only when it counted an unreadable row,
+        /// since a missing row costs the drop an item; and a row naming an
+        /// item that has levels whose level went unread. Two tester reports
+        /// on a hot phone saved an XMP Burster without the
+        /// level its picture shows: one row reread more, only when a level
+        /// is missing. A row without a name, or a quantity's colour, is not
+        /// reread.
         case unparsed
         /// The `gearLeanRead` cut: `unresolved` less the two rereads that
         /// changed no read on six replayed recordings. A row read whole whose
@@ -430,7 +494,9 @@ public struct GearDropScreenReader: Sendable {
                 guard let original else { return true }
                 return original.item == nil || original.levelState == .unreadable || multiplied(original) != false
             case .unparsed:
-                return original == nil && unreadableRows > 0
+                guard let original else { return unreadableRows > 0 }
+                return original.levelState == .unreadable
+                    && original.item.map(GameText.levelledItems.contains) == true
             case .lean:
                 guard let original else { return unreadableRows > 0 }
                 return original.item == nil || original.levelState == .unreadable || multiplied(original) == nil
@@ -596,9 +662,10 @@ extension GearDropScreenReader {
     /// `retries` off (Low Power Mode, a hot device) makes it one pass in the
     /// game's language: the panel's next frame is read again anyway. Only a
     /// missing or unclear title adds one title pass, in one family. With
-    /// `rereadsUnreadableRows`, a row that pass left unparsed is still read
-    /// once more on its own: a red "x1 Portal Key" went unread in all five
-    /// reads of a hot phone's portal panel. `lean`, the `gearLeanRead` cut,
+    /// `rereadsUnreadableRows`, a row that pass left unparsed, or whose
+    /// levelled item's level it left unread, is still read once more on its
+    /// own (`RowRereads.unparsed`): a red "x1 Portal Key" went unread in all
+    /// five reads of a hot phone's portal panel. `lean`, the `gearLeanRead` cut,
     /// leaves out the rereads and numeric passes `RowRereads.lean` names, in
     /// every language the read tries. `settlesLanguage`, the
     /// `gearLanguageSettle` cut, keeps a read in an automatic language that
@@ -626,14 +693,17 @@ extension GearDropScreenReader {
                                rereadsUnreadableRows: Bool = false, lean: Bool = false,
                                settlesLanguage: Bool = false, cancellation: GearReadCancellation? = nil,
                                logic: Logic = .swift) throws -> GearPanelReading {
-        let log = GearReadPassLog(), current = memory.current
+        let log = GearReadPassLog(), current = memory.current, titleCache = TitlePassCache()
+        let allowsUnconfidentTitle = retries || !memory.isAutomatic || memory.state.isConfirmed
         let first = try GearDropScreenReader(language: current, passLog: log, cancellation: cancellation, lean: lean,
                                              logic: logic)
             .readPanel(image, bounds: bounds, sourceTime: sourceTime, titleMemory: titleMemory,
-                       retries: retries, rereadsUnreadableRows: rereadsUnreadableRows)
+                       retries: retries, rereadsUnreadableRows: rereadsUnreadableRows,
+                       allowsUnconfidentTitle: allowsUnconfidentTitle, titleCache: titleCache)
         let evidence = try read(first.evidence, in: current, image, bounds: bounds, sourceTime: sourceTime,
                                 titleMemory: titleMemory, languages: memory, retries: retries, lean: lean,
-                                settlesLanguage: settlesLanguage, log: log, cancellation: cancellation, logic: logic)
+                                settlesLanguage: settlesLanguage, log: log, cancellation: cancellation,
+                                titleCache: titleCache, logic: logic)
         return GearPanelReading(evidence: evidence, untitledPanel: evidence.stage == .unknown && first.untitledPanel,
                                 passes: log.all, withheld: log.withheld)
     }
@@ -643,7 +713,7 @@ extension GearDropScreenReader {
                              bounds: GearDropPanelBounds, sourceTime: Double, titleMemory: GearTitleLanguageMemory?,
                              languages memory: any GameLanguageRemembering, retries: Bool, lean: Bool,
                              settlesLanguage: Bool, log: GearReadPassLog, cancellation: GearReadCancellation?,
-                             logic: Logic) throws -> GearDropFrameEvidence {
+                             titleCache: TitlePassCache, logic: Logic) throws -> GearDropFrameEvidence {
         // Only the Bonus title names a language, and no game leaves it in
         // English, so it can confirm English too.
         if evidence.titleLanguage == current { memory.found(current) }
@@ -664,7 +734,8 @@ extension GearDropScreenReader {
         for language in languages {
             let read = try GearDropScreenReader(language: language, passLog: log, cancellation: cancellation,
                                                 lean: lean, logic: logic)
-                .readPanel(image, bounds: bounds, sourceTime: sourceTime, titleMemory: titleMemory)
+                .readPanel(image, bounds: bounds, sourceTime: sourceTime, titleMemory: titleMemory,
+                           titleCache: titleCache)
             let other = read.evidence
             // Only the language's own Bonus title names it: item names such as
             // Portal Key stay English in several games, and English is read in

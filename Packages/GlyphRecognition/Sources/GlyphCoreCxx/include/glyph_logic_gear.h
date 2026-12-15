@@ -90,7 +90,10 @@ typedef struct gl_gear_evidence {
     gc_language titleLanguage;
 } gl_gear_evidence;
 
-/** `GearDropSummary.Panel`. */
+/** `GearDropSummary.Panel`. `bonusTitleUnderName` was appended after the
+ *  integration, last, so every earlier field keeps its place. A binary
+ *  framework built before it lacks `gl_gear_tracker_accept_with_body_offset`
+ *  and fails to link rather than misreading panels. */
 typedef struct gl_gear_panel {
     gl_gear_stage stage;
     const gl_gear_entry *entries;
@@ -99,6 +102,7 @@ typedef struct gl_gear_panel {
     bool hasEffects;
     const gc_string *effects;
     int32_t effectCount;
+    bool bonusTitleUnderName;
 } gl_gear_panel;
 
 /** `GearDropSummary.Association`. */
@@ -132,6 +136,8 @@ int64_t gl_gear_summary_recognized_quantity(const gl_gear_summary *summary);
 int64_t gl_gear_summary_unidentified_quantity(const gl_gear_summary *summary);
 bool gl_gear_summary_panels_read_in_full(const gl_gear_summary *summary);
 bool gl_gear_summary_both_panels_read(const gl_gear_summary *summary);
+/** `GearDropSummary.dropReadInFull`. Appended after the integration. */
+bool gl_gear_summary_drop_read_in_full(const gl_gear_summary *summary);
 
 /* ------------------------------------------------------------------------ */
 /* Text parser (GearDropTextParser.swift, GameText's gear matchers)          */
@@ -176,10 +182,12 @@ typedef struct gl_gear_text_line {
 typedef struct gl_gear_parser gl_gear_parser;
 
 /** `GearDropTextParser(language:)`: `tables` are `GameText(language).tables`,
- *  the game's own pack first; `allBonusTitles` is `GameText.allBonusTitles`.
- *  Everything is copied. NULL when the arguments are malformed. */
+ *  the game's own pack first; `allBonusTitles` is `GameText.allBonusTitles`
+ *  and `allBountyTitles` is `GameText.allBountyTitles`. Everything is copied.
+ *  NULL when the arguments are malformed. */
 gl_gear_parser *gl_gear_parser_create(gc_language language, const gl_gear_text_table *tables, int32_t tableCount,
-                                      const gc_string *allBonusTitles, int32_t allBonusTitleCount);
+                                      const gc_string *allBonusTitles, int32_t allBonusTitleCount,
+                                      const gc_string *allBountyTitles, int32_t allBountyTitleCount);
 void gl_gear_parser_destroy(gl_gear_parser *parser);
 
 /** `parseEntry(_:row:column:clipped:)`. False for nil. The entry's item
@@ -199,6 +207,17 @@ bool gl_gear_position(const gl_gear_text_line *line, gc_panel_bounds bounds, int
 /** `showsUntitledPanel(lines:bounds:at:)`. Appended after the integration. */
 bool gl_gear_parser_shows_untitled_panel(gl_gear_parser *parser, const gl_gear_text_line *lines, int32_t count,
                                          gc_panel_bounds bounds, double time);
+
+/** `GameText.isCountdown(_:)`, the same in every language: the whole line
+ *  is a countdown label of the game's map, such as "6d 12h". */
+bool gl_gear_is_countdown(gc_string text);
+
+/** `read(lines:bounds:at:)` with the evidence's `bodyOffset`, which
+ *  `gl_gear_evidence` lacks: `has` is false for nil. A NULL `bodyOffset`
+ *  makes it `gl_gear_parser_read`. Appended after the integration. */
+void gl_gear_parser_read_with_body_offset(gl_gear_parser *parser, const gl_gear_text_line *lines, int32_t count,
+                                          gc_panel_bounds bounds, double time, gl_gear_evidence *out,
+                                          gc_opt_double *bodyOffset);
 
 /* ------------------------------------------------------------------------ */
 /* Tracker (GearDropTracker.swift)                                           */
@@ -256,6 +275,13 @@ gl_gear_tracker *gl_gear_tracker_create_with_return_window(const gl_gear_tracker
                                                            double bonusReturnWindow);
 /** `currentPanelSettled`. */
 bool gl_gear_tracker_current_panel_settled(const gl_gear_tracker *tracker);
+
+/** `accept(_:)` with the evidence's `bodyOffset`, which `gl_gear_evidence`
+ *  lacks (`gl_gear_parser_read_with_body_offset` returns it): `has` false is
+ *  nil, which makes it `gl_gear_tracker_accept`. Appended after the
+ *  integration, for `GearDropSummary.Panel.bonusTitleUnderName`. */
+bool gl_gear_tracker_accept_with_body_offset(gl_gear_tracker *tracker, const gl_gear_evidence *evidence,
+                                             gc_opt_double bodyOffset, gl_gear_summary *out);
 
 /* ------------------------------------------------------------------------ */
 /* Observation session (GearDropObservationSession.swift)                    */

@@ -282,7 +282,7 @@ struct PowerMeterTests {
         #expect(lines.allSatisfy { $0.count <= 42 })
         // Every metric is in exactly one place in the report, and the top
         // level holds no step that runs inside another.
-        #expect(Set(PowerMetric.topLevel).isSubset(of: Set(PowerMetric.textReads + PowerMetric.steps)))
+        #expect(Set(PowerMetric.topLevel).isSubset(of: Set(PowerMetric.textReads + PowerMetric.countdownReads + PowerMetric.steps)))
         #expect(!PowerMetric.topLevel.contains(.conversion) && !PowerMetric.topLevel.contains(.pipDraw)
                 && !PowerMetric.topLevel.contains(.liveActivity))
         #expect(Set(PowerMetric.allCases.map { $0.label }).count == PowerMetric.allCases.count)
@@ -378,7 +378,10 @@ struct PowerMeterTests {
     func textKinds() {
         let metrics = TextReadKind.allCases.map { PowerMetric($0) }
         #expect(Set(metrics).count == TextReadKind.allCases.count)
-        #expect(Set(metrics) == Set(PowerMetric.textReads))
+        #expect(Set(metrics) == Set(PowerMetric.textReads + PowerMetric.countdownReads))
+        #expect(Set(PowerMetric.textReads).isDisjoint(with: PowerMetric.countdownReads))
+        #expect(Array(PowerMetric.allCases.suffix(6).prefix(3)) == PowerMetric.countdownReads + [.bannerCheck],
+                "Added after the cases before them, so their raw values keep their order")
     }
 
     @Test("The report's table rows fit a phone screen")

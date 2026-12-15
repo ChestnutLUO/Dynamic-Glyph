@@ -10,8 +10,9 @@ import GlyphRecognitionImages
 /// the planes certainly hold nothing for the region's detector. These hold
 /// that to the detectors on the rendered pixels, as the capture would
 /// render them, in the three formats it delivers: every footer the probe
-/// takes as a candidate passes the gate, and every band the gate calls
-/// empty is one the band detector sees no grey level above 45 in.
+/// takes as a candidate, and every label `showsLabel` sees, passes the gate,
+/// and every band the gate calls empty is one the band detector sees no grey
+/// level above 45 in.
 @Suite("Plane gate: a superset of the footer and band detectors")
 struct RegionGateTests {
     /// The capture's planes, locked for reading around `body`.
@@ -42,6 +43,8 @@ struct RegionGateTests {
     /// One frame through both gates and both detectors.
     struct Observation {
         let footerCandidate: Bool
+        /// What the drone view watch looks for on every look at the footer.
+        let footerLabel: Bool
         let footerPasses: Bool
         /// Yellow under the gate's thresholds, the gate's floor and the
         /// probe's: a candidate needs more than the probe's floor of its own
@@ -58,11 +61,12 @@ struct RegionGateTests {
         let footerRect = DroneFooterProbe.textRect(width: width, height: height)
         let bandRect = CommandNoticeDetector.band(width: width, height: height)
         let footer = try RegionRenderTests.renderRegion(pixels, footerRect)
-        let candidate = DroneFooterProbe.candidate(try DroneFooterProbe.textPixels(region: footer, frameWidth: width,
-                                                                                   frameHeight: height))
+        let footerPixels = try DroneFooterProbe.textPixels(region: footer, frameWidth: width, frameHeight: height)
+        let candidate = DroneFooterProbe.candidate(footerPixels)
         let band = try ImageDecoder.decode(try RegionRenderTests.renderRegion(pixels, bandRect))
         return try withPlanes(pixels) { planes in
-            Observation(footerCandidate: candidate != nil, footerPasses: RegionGate.footerMayHoldCandidate(planes),
+            Observation(footerCandidate: candidate != nil, footerLabel: DroneFooterProbe.showsLabel(footerPixels),
+                        footerPasses: RegionGate.footerMayHoldCandidate(planes),
                         gateYellow: try #require(RegionGate.yellowCount(planes, in: footerRect)),
                         gateFloor: RegionGate.footerYellowFloor(regionWidth: Int(footerRect.width)),
                         probeFloor: Int(footerRect.width) * 5 / 9,
@@ -74,7 +78,7 @@ struct RegionGateTests {
 
     /// What a set of frames showed of both gates.
     struct Tally: CustomStringConvertible {
-        var frames = 0, candidates = 0, footerGated = 0, bandsEmpty = 0
+        var frames = 0, candidates = 0, labels = 0, footerGated = 0, bandsEmpty = 0
         /// The smallest gate count of a candidate over the gate's floor.
         var leastCandidateRatio = Double.infinity
         /// The brightest band grey among bands called empty (at most 45),
@@ -91,6 +95,10 @@ struct RegionGateTests {
                                           Double(observation.gateYellow) / Double(max(1, observation.gateFloor)))
                 if !observation.footerPasses { failures.append("\(context): footer candidate gated") }
             }
+            if observation.footerLabel {
+                labels += 1
+                if !observation.footerPasses { failures.append("\(context): footer label gated") }
+            }
             if !observation.footerPasses { footerGated += 1 }
             if observation.bandEmpty {
                 bandsEmpty += 1
@@ -101,7 +109,8 @@ struct RegionGateTests {
         }
 
         var description: String {
-            "\(frames) frames: \(candidates) footer candidates, least gate yellow \(leastCandidateRatio)x its floor; "
+            "\(frames) frames: \(candidates) footer candidates, \(labels) labels, "
+                + "least gate yellow \(leastCandidateRatio)x its floor; "
                 + "footer gated \(footerGated); band empty \(bandsEmpty), brightest grey there \(brightestEmptyGrey), "
                 + "dimmest plane luma of a lit band \(dimmestLitPlaneLuma)"
         }
@@ -137,7 +146,7 @@ struct RegionGateTests {
         return try #require(context.makeImage())
     }
 
-    @Test("Every footer candidate passes the gate and every band it calls empty is dark, in every fixture frame, format and attachment set, at its own size and a phone's")
+    @Test("Every footer candidate and label passes the gate and every band it calls empty is dark, in every fixture frame, format and attachment set, at its own size and a phone's")
     func supersetOverFixtures() throws {
         var phases = Tally(), commands = Tally(), all = Tally()
         for path in try Self.fixtureFrames() {
@@ -167,7 +176,7 @@ struct RegionGateTests {
             }
         }
         #expect(all.failures.isEmpty, "\(all.failures)")
-        #expect(all.candidates > 0 && all.bandsEmpty > 0 && all.footerGated > 0,
+        #expect(all.candidates > 0 && all.labels > 0 && all.bandsEmpty > 0 && all.footerGated > 0,
                 "the fixtures must exercise both gates both ways: \(all)")
         print("RegionGateTests: all \(all)")
         print("RegionGateTests: Phases \(phases)")

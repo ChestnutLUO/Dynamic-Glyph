@@ -9,7 +9,8 @@ public protocol SettledPanelReading: Sendable, Equatable {
 extension GearDropFrameEvidence: SettledPanelReading {
     public func at(sourceTime time: Double) -> GearDropFrameEvidence {
         GearDropFrameEvidence(sourceTime: time, stage: stage, bounds: bounds, entries: entries,
-                              unreadableRows: unreadableRows, effects: effects, titleLanguage: titleLanguage)
+                              unreadableRows: unreadableRows, effects: effects, titleLanguage: titleLanguage,
+                              bodyOffset: bodyOffset)
     }
 }
 

@@ -99,7 +99,7 @@ public struct GearDropDisplayTracker: Sendable {
             standaloneItems += group.recognizedQuantity
         } else {
             state = group.hackID == nil ? .unattached
-                : group.bothPanelsRead && group.unidentifiedQuantity == 0 ? .read : .partial
+                : group.dropReadInFull ? .read : .partial
         }
         completion = GearDropDisplay(state: state, hackID: group.hackID, itemCount: group.recognizedQuantity)
         completedAt = group.closedAt
@@ -115,11 +115,20 @@ public struct GearDropDisplayTracker: Sendable {
     public mutating func update(waiting: [GearDropObservationSession.Wait], reading: Bool,
                                 associationUncertain: Bool, at time: Double) {
         let next: GearDropDisplay?
-        if let completion, time >= completedAt, time - completedAt < 4 {
+        let pending = { (state: GearDropDisplay.State) in
+            GearDropDisplay(state: state, hackID: associationUncertain ? nil : waiting.first?.hackID,
+                            waitingCount: waiting.count)
+        }
+        // A panel being read now is news the last drop's count is not: with
+        // two drops a second or two apart, the count would otherwise cover
+        // the whole of the second one's reading. The count comes back if the
+        // reading ends within its four seconds.
+        if reading {
+            next = pending(.reading)
+        } else if let completion, time >= completedAt, time - completedAt < 4 {
             next = completion
-        } else if reading || !waiting.isEmpty {
-            next = GearDropDisplay(state: reading ? .reading : .waiting,
-                hackID: associationUncertain ? nil : waiting.first?.hackID, waitingCount: waiting.count)
+        } else if !waiting.isEmpty {
+            next = pending(.waiting)
         } else if standalone {
             next = GearDropDisplay(state: .watching, hackID: nil, itemCount: standaloneItems)
         } else { next = nil }

@@ -282,7 +282,18 @@ struct HackStatistics: Equatable, StatisticsPanelFigures {
         let days = range.dayCount(calendar: calendar)
         let oneDay = range.wholeDays ? days == 1
             : range.interval.map { $0.upperBound.timeIntervalSince($0.lowerBound) <= 86_400 } ?? false
-        let period: StatisticsPeriod = range.isAll ? .all : oneDay ? .today : (days ?? 0) <= 7 ? .week : .all
+        let withinWeek: Bool
+        if range.wholeDays {
+            withinWeek = (days ?? 0) <= 7
+        } else if let interval = range.interval {
+            let firstDay = calendar.startOfDay(for: interval.lowerBound)
+            let lastDay = calendar.startOfDay(for: interval.upperBound.addingTimeInterval(-1))
+            let spannedDays = (calendar.dateComponents([.day], from: firstDay, to: lastDay).day ?? 0) + 1
+            withinWeek = spannedDays <= 7
+        } else {
+            withinWeek = false
+        }
+        let period: StatisticsPeriod = range.isAll ? .all : oneDay ? .today : withinWeek ? .week : .all
         var previousDays: [StatisticsDay]?
         var previousParts: StatisticsParts?
         if let previous = range.comparisonInterval(calendar: calendar) {
@@ -480,7 +491,7 @@ struct HackStatistics: Equatable, StatisticsPanelFigures {
             guard let group = CommandGroup.keys(record.summary?.commands) else { continue }
             var row = rows[group] ?? KeyCommandRow(group: group)
             row.hacks += 1
-            if case .read(let gear) = record.gear?.reading, gear.bothPanelsRead, gear.unidentifiedQuantity == 0 {
+            if case .read(let gear) = record.gear?.reading, gear.isComplete(asDrop: false) {
                 let entries = gear.panels.flatMap(\.entries)
                 if !entries.contains(where: { $0.multiplied == true }) {
                     row.measured += 1

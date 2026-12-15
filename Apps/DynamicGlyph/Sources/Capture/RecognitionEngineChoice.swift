@@ -118,9 +118,33 @@ enum RecognitionCut: String, CaseIterable, Sendable, Comparable {
     /// while the app's own Picture in Picture window, found in the top band
     /// when such a read is due, covers at least half of the header's rows;
     /// no reading is issued for it (`GameHeaderReader.skipsCoveredHeaders`).
-    /// Both arms. Not among `AppPreferences.defaultRecognitionCuts`:
-    /// measured by replay only, it runs only when a tester turns it on.
+    /// Both arms. Not among `AppPreferences.defaultRecognitionCuts`: runs
+    /// only when a tester turns it on.
     case headerCoverSkip
+    /// With gear reading, a portal screen is never read on view and is no
+    /// activity for the pace: copies of what its reader reads are kept, the
+    /// last two steady ones (`PortalPictureKeeper`), and read for the hack
+    /// that follows when the text lane has nothing else to do; the hack's
+    /// gear waits for its level. Without gear reading the portal screen is
+    /// not looked for. Both arms. Not among
+    /// `AppPreferences.defaultRecognitionCuts`: measured by replay only, it
+    /// runs only when a tester turns it on.
+    case lazyPortalLevel
+    /// Zero-Vision header presence gate and two-read self-calibrating template
+    /// cache with periodic Vision spot-checks (`HeaderVisualSignature`,
+    /// `HeaderTemplateCache`). Both arms. Among `AppPreferences.defaultRecognitionCuts`.
+    case headerVisualCache
+    /// Zero-Vision command notice four-quadrant signature cache learned after
+    /// two agreeing Vision reads and requiring two matching frames to confirm
+    /// (`CommandNoticeCapture.usesSignatureCache`). Swift logic arm only (no-op
+    /// under C++ logic, where `CxxCommandNoticeCapture` does not implement
+    /// signature caching). Among `AppPreferences.defaultRecognitionCuts`.
+    case commandNoticeCache
+    /// Stage-gated result panel reader (`ResultStageGate`): skips redundant
+    /// Vision OCR on blank pre-reveal frames, intermediate hexagon reveals
+    /// (keeping pure-pixel hexagon checks), and settled complete panels.
+    /// Both arms. Off by default.
+    case resultStageGate
 
     static func < (lhs: Self, rhs: Self) -> Bool {
         lhs.order < rhs.order
@@ -132,7 +156,9 @@ enum RecognitionCut: String, CaseIterable, Sendable, Comparable {
     static let swiftEngineCuts: Set<RecognitionCut> = [.lazyImage, .planeGate, .portalSettle, .headerStillSkip,
                                                          .gearSettle, .resultSettle, .gearLeanRead,
                                                          .gearLanguageSettle, .headerWindowMask,
-                                                         .headerCoverSkip]
+                                                         .headerCoverSkip, .lazyPortalLevel,
+                                                         .headerVisualCache, .commandNoticeCache,
+                                                         .resultStageGate]
 }
 
 extension Set where Element == RecognitionCut {
@@ -178,7 +204,8 @@ struct RecognitionEngineSetup {
 /// live inside the engine (`directPlanes`, `huntBand`, `huntHalf`) are handed
 /// to it here; `lazyImage`, `planeGate`, `portalSettle`, `headerStillSkip`,
 /// `gearSettle`, `resultSettle`, `gearLeanRead`, `gearLanguageSettle`,
-/// `headerWindowMask` and `headerCoverSkip` are `LiveGlyphOutput`'s own.
+/// `headerWindowMask`, `headerCoverSkip` and `lazyPortalLevel` are
+/// `LiveGlyphOutput`'s own.
 ///
 /// A player can import a shape list larger than the C++ core holds
 /// (`CxxFrameRecognitionEngine.check`); the Swift engine takes any list, so

@@ -21,6 +21,7 @@ struct HackResultsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingOptions = false
     @State private var showingSummary = false
+    @State private var showingGearDetails = false
     /// Where the timeline's handles stand, for the whole page; the Home
     /// Screen widget's link sets it too.
     @Binding var timelineSelection: StatisticsSelection
@@ -63,16 +64,17 @@ struct HackResultsView: View {
                         .tipCornerRadius(20)
                 }
                 ItemsDroppedCard(statistics: statistics, range: range, history: history,
-                                 empty: emptyReason(history.drops, history, range), problem: results.problem)
+                                 empty: emptyReason(history.drops, history, range), problem: results.problem,
+                                 onOpenDetails: statistics.hasGear && !selecting ? { showingGearDetails = true } : nil)
                     .animation(reduceMotion ? nil : .default, value: statistics.items)
                 // Drops only, with Glyph help off: no hacks to show.
                 if assistsGlyphs {
                     HacksCard(statistics: statistics, range: range, history: history,
-                              empty: emptyReason(history.hacks, history, range), problem: results.problem)
+                              empty: emptyReason(history.hacks, history, range), problem: results.problem,
+                              onOpenDetails: !statistics.onlyDrops && statistics.hacks > 0 && !selecting
+                                  ? { showingSummary = true } : nil)
                         .animation(reduceMotion ? nil : .default, value: statistics.hacks)
                 }
-                StatisticsRowsCard(optionsStatus: optionsStatus, showSummary: { showingSummary = true },
-                                   showOptions: { showingOptions = true })
                 if let problem = results.problem {
                     // Already localized by HackResults.
                     Label(problem, systemImage: "exclamationmark.triangle.fill")
@@ -91,17 +93,6 @@ struct HackResultsView: View {
                         .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
                 }
                 .padding(.top, 8)
-                if results.records.isEmpty && results.drops.isEmpty {
-                    Text(!assistsGlyphs
-                         ? LocalizedStringResource("No drops yet. After each hack, the gear the game showed appears here.")
-                         : results.readsResults
-                         ? LocalizedStringResource("No results yet. After each Glyph hack, its result appears here.")
-                         : LocalizedStringResource("Reading results is off."))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 24)
-                }
                 // One lazy row per heading and card, so a long day's cards
                 // are made as they scroll in, not all at once.
                 ForEach(list.rows) { item in
@@ -134,6 +125,13 @@ struct HackResultsView: View {
                         .accessibilityHint(Text("Exports the gear of the period shown above."))
                 }
             }
+            if !selecting {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Result options", systemImage: "slider.horizontal.3") {
+                        showingOptions = true
+                    }
+                }
+            }
             if state.showsSelect {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(selecting ? LocalizedStringResource("Done") : LocalizedStringResource("Select")) {
@@ -157,6 +155,7 @@ struct HackResultsView: View {
         .closesForControlStart($exporting)
         .closesForControlStart($showingOptions)
         .closesForControlStart($showingSummary)
+        .closesForControlStart($showingGearDetails)
         .confirmationDialog("Delete from Statistics?",
                             isPresented: Binding(get: { pendingDeletion != nil },
                                                  set: { if !$0 { pendingDeletion = nil } }),
@@ -181,43 +180,23 @@ struct HackResultsView: View {
         .sheet(isPresented: $showingOptions) {
             ResultOptionsView(engine: engine, results: results)
         }
+        .sheet(isPresented: $showingGearDetails) {
+            GearStatisticsView(statistics: statistics,
+                               dateLine: ([readout.line1] + [readout.line2].compactMap { $0 }).joined(separator: "\n"),
+                               showsAccuracy: sessionDiagnosticsEnabled)
+        }
         .sheet(isPresented: $showingSummary) {
             HackStatisticsView(statistics: statistics,
                                dateLine: ([readout.line1] + [readout.line2].compactMap { $0 }).joined(separator: "\n"),
-                               showsAccuracy: sessionDiagnosticsEnabled, keepsResults: results.keepsResults)
+                               showsAccuracy: sessionDiagnosticsEnabled)
         }
     }
-
-    private var showsGear: Bool { results.readsGear && assistsGlyphs }
 
     /// Why a card's empty range is empty, by its own stream's history.
     private func emptyReason(_ stream: StatisticsHistory.Stream?, _ history: StatisticsHistory,
                              _ range: StatisticsRange) -> StatisticsEmptyReason {
         StatisticsEmptyReason(range: range, stream: stream, history: history, keepsResults: results.keepsResults,
                               storeProblem: results.problem != nil)
-    }
-    /// Without Glyph assistance only item panels are read.
-    private var readsSomething: Bool { results.readsResults || !assistsGlyphs }
-
-    /// The Options row's status: what is kept and read, or that reading is off.
-    private var optionsStatus: String {
-        guard readsSomething else { return String(localized: "Result reading is off") }
-        return summaryDetail
-    }
-
-    private var summaryDetail: String {
-        var parts = [results.keepsResults
-                     ? String(localized: "Kept for 90 days", comment: "Statistics page summary: results are saved after the app closes.")
-                     : String(localized: "Not kept after the app closes", comment: "Statistics page summary.")]
-        if case .failed = results.syncState {
-            parts.append(String(localized: "iCloud sync paused", comment: "Statistics page summary: iCloud sync is on but failing; Result options say why."))
-        } else if results.syncsWithICloud {
-            parts.append(String(localized: "iCloud sync on", comment: "Statistics page summary: saved results sync through iCloud."))
-        }
-        if showsGear {
-            parts.append(String(localized: "Reading gear", comment: "Statistics page summary: the gear-reading test feature is on."))
-        }
-        return parts.joined(separator: " · ")
     }
 
     /// A hack, or a drop group no hack claimed, in one list.
@@ -381,119 +360,175 @@ struct HackResultsView: View {
     }
 }
 
-/// The result reading switches, with their explanations as footers.
+/// Settings › Reading › Results and iCloud.
+struct ResultsSettingsPage: View {
+    @ObservedObject var engine: CaptureEngine
+    @ObservedObject var results: HackResults
+
+    var body: some View {
+        ResultOptionsForm(engine: engine, results: results)
+            .navigationTitle("Results and iCloud")
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// The result reading switches presented as a sheet from Statistics.
 private struct ResultOptionsView: View {
     @ObservedObject var engine: CaptureEngine
     @ObservedObject var results: HackResults
     @Environment(\.dismiss) private var dismiss
-    @State private var confirmingClear = false
-    @State private var confirmingSync = false
-    /// Nil until iCloud has answered, and while sync is off.
-    @State private var iCloudStatus: CKAccountStatus?
-
-    private var isBusy: Bool { engine.isCapturing || engine.isPreparing || engine.isStopping }
 
     var body: some View {
         NavigationStack {
-            Form {
-                if engine.assistsGlyphs {
-                    Section {
-                        Toggle("Read results from the game", isOn: $results.readsResults).disabled(isBusy)
-                    } footer: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(results.syncsWithICloud
-                                 ? LocalizedStringResource("After each hack, reads the bonuses and which Glyphs the game accepted from its result screen. Saved results stay on your phone and in your iCloud.")
-                                 : LocalizedStringResource("After each hack, reads the bonuses and which Glyphs the game accepted from its result screen. Everything stays on your phone."))
-                            if isBusy { Text("Changes to reading apply the next time you tap Start.") }
-                        }
-                    }
-                } else {
-                    Section {
-                        // With no Glyph list there is no switch in Settings to point to.
-                        Text(engine.hasGlyphList
-                             ? LocalizedStringResource("Glyph assistance is off in Settings, so only the item panels are read after each hack.")
-                             : LocalizedStringResource("After each hack, the item panels are read and their gear is counted.",
-                                                       comment: "Statistics options, in place of result reading, when no Glyph list is loaded."))
-                            .foregroundStyle(.secondary)
-                    }
+            ResultOptionsForm(engine: engine, results: results)
+                .navigationTitle("Result options")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
-                if results.readsResults || !engine.assistsGlyphs {
-                    Section {
-                        Toggle("Keep results after the app closes", isOn: $results.keepsResults)
-                        // Turning it on asks first: results then leave this iPhone.
-                        Toggle("Sync with iCloud", isOn: Binding(
-                            get: { results.syncsWithICloud },
-                            set: { on in
-                                if on { confirmingSync = true } else { results.syncsWithICloud = false }
-                            }))
-                            .alert("Sync results with iCloud?", isPresented: $confirmingSync) {
-                                Button("Turn On Sync") { results.syncsWithICloud = true }
-                                Button("Cancel", role: .cancel) {}
-                            } message: {
-                                Text("Saved hack results and gear readings will be uploaded to your private iCloud, so they leave this iPhone. They sync to your other iPhones signed in to the same Apple Account and use your iCloud storage. Pictures of the screen and item panels stay on this iPhone. Turning sync off later stops syncing but doesn't remove what's already in iCloud.")
-                            }
-                    } footer: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Keeps up to 1,000 hacks and 1,000 item drops for 90 days. Only what was read is kept, never pictures of the screen.")
-                            Text("iCloud sync keeps saved results and gear readings in your private iCloud, on each iPhone signed in to it. Item panel pictures stay on the iPhone that took them.")
-                            // The account comes first: without one, no sync event says why.
-                            if let problem = iCloudProblem {
-                                Text(problem).foregroundStyle(.orange)
-                            } else if let state = results.syncState {
-                                ICloudSyncLine(state: state)
-                                Text("Results sync by themselves. Pull down on the Statistics page to show what has arrived.")
-                            }
-                        }
+        }
+    }
+}
+
+/// Shared form for reading, keeping and syncing hack results and gear.
+struct ResultOptionsForm: View {
+    @ObservedObject var engine: CaptureEngine
+    @ObservedObject var results: HackResults
+    @State private var confirmingClear = false
+    @State private var confirmingSync = false
+    /// Limits waiting for the player to agree to the deletion they cause.
+    @State private var pendingLimits: Limits?
+    /// Nil until iCloud has answered, and while sync is off.
+    @State private var iCloudStatus: CKAccountStatus?
+
+    private struct Limits: Equatable {
+        let age: Bool
+        let count: Bool
+    }
+
+    private var isBusy: Bool { engine.isCapturing || engine.isPreparing || engine.isStopping }
+
+    /// Turning a limit on asks first when it would delete saved results.
+    private func changeLimits(age: Bool, count: Bool) {
+        let tightens = (age && !results.limitsAge) || (count && !results.limitsCount)
+        if tightens, results.wouldRemove(under: .init(limitsAge: age, limitsCount: count)) {
+            pendingLimits = Limits(age: age, count: count)
+        } else {
+            results.setLimits(age: age, count: count)
+        }
+    }
+
+    private var retentionFooter: LocalizedStringResource {
+        switch (results.limitsAge, results.limitsCount) {
+        case (true, true):
+            return LocalizedStringResource("Keeps up to 1,000 hacks and 1,000 item drops for 90 days. Only what was read is kept, never pictures of the screen.",
+                                           comment: "Result options footer: retention.")
+        case (true, false):
+            return LocalizedStringResource("Keeps every hack and item drop for 90 days. Only what was read is kept, never pictures of the screen.",
+                                           comment: "Result options footer: retention, with the 1,000 limit turned off.")
+        case (false, true):
+            return LocalizedStringResource("Keeps the newest 1,000 hacks and 1,000 item drops, however old. Only what was read is kept, never pictures of the screen.",
+                                           comment: "Result options footer: retention, with the 90-day limit turned off.")
+        case (false, false):
+            return LocalizedStringResource("Keeps every hack and item drop until you clear them. A long history takes more space and can make Statistics slower to open. Only what was read is kept, never pictures of the screen.",
+                                           comment: "Result options footer: retention, with both limits turned off.")
+        }
+    }
+
+    var body: some View {
+        Form {
+            if engine.assistsGlyphs {
+                Section {
+                    Toggle("Read results from the game", isOn: $results.readsResults).disabled(isBusy)
+                    if results.readsResults {
+                        Toggle("Read gear", isOn: $results.readsGear).disabled(isBusy)
                     }
-                    .task(id: results.syncsWithICloud) {
-                        iCloudStatus = nil
-                        guard results.syncsWithICloud else { return }
-                        iCloudStatus = try? await CKContainer(identifier: HackResultStore.cloudContainer).accountStatus()
-                    }
-                    Section {
-                        if engine.assistsGlyphs {
-                            Toggle("Read gear", isOn: $results.readsGear).disabled(isBusy)
-                        }
-                        if results.readsGear || !engine.assistsGlyphs {
-                            // Pictures live in the session's logs folder.
-                            Toggle("Save item panel pictures", isOn: Binding(
-                                get: { results.savesGearPictures && engine.sessionDiagnosticsEnabled },
-                                set: { results.savesGearPictures = $0 }))
-                                .disabled(isBusy || !engine.sessionDiagnosticsEnabled)
-                        }
-                    } footer: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Reads the item panels after each hack and shows the items here. With “Save logs and screenshots” on in Settings, each reading also goes into the session's logs for your report.")
-                            if results.readsGear || !engine.assistsGlyphs {
-                                if engine.sessionDiagnosticsEnabled {
-                                    Text("Keeps a picture of each item panel, title hidden, so you can check a reading against what the game showed. Deleting the session's logs deletes them.")
-                                } else {
-                                    Text("Panel pictures need “Save logs and screenshots” in Settings.")
-                                }
-                            }
-                        }
-                    }
+                } footer: {
+                    if isBusy { Text("Changes to reading apply the next time you tap Start.") }
                 }
-                if !results.records.isEmpty || !results.drops.isEmpty {
-                    Section {
-                        Button("Clear results", role: .destructive) { confirmingClear = true }
-                    }
+            } else {
+                Section {
+                    Text(engine.hasGlyphList
+                         ? LocalizedStringResource("Glyph assistance is off in Settings, so only the item panels are read after each hack.")
+                         : LocalizedStringResource("After each hack, the item panels are read and their gear is counted.",
+                                                   comment: "Statistics options, in place of result reading, when no Glyph list is loaded."))
+                        .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Result options")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            if results.readsResults || !engine.assistsGlyphs {
+                Section {
+                    Toggle("Keep results after the app closes", isOn: $results.keepsResults)
+                    if results.keepsResults {
+                        Toggle(isOn: Binding(get: { results.limitsAge },
+                                             set: { changeLimits(age: $0, count: results.limitsCount) })) {
+                            Text("Delete after 90 days",
+                                 comment: "Result options: switch that deletes kept hacks and item drops once they are 90 days old.")
+                        }
+                        Toggle(isOn: Binding(get: { results.limitsCount },
+                                             set: { changeLimits(age: results.limitsAge, count: $0) })) {
+                            Text("Keep at most 1,000",
+                                 comment: "Result options: switch that keeps only the newest 1,000 hacks and the newest 1,000 item drops.")
+                        }
+                    }
+                    Toggle("Sync with iCloud", isOn: Binding(
+                        get: { results.syncsWithICloud },
+                        set: { on in
+                            if on { confirmingSync = true } else { results.syncsWithICloud = false }
+                        }))
+                        .alert("Sync results with iCloud?", isPresented: $confirmingSync) {
+                            Button("Turn On Sync") { results.syncsWithICloud = true }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("Saved hack results and gear readings will be uploaded to your private iCloud, so they leave this iPhone. They sync to your other iPhones signed in to the same Apple Account and use your iCloud storage. Pictures of the screen and item panels stay on this iPhone. Turning sync off later stops syncing but doesn't remove what's already in iCloud.")
+                        }
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(retentionFooter)
+                        if results.syncsWithICloud, !(results.limitsAge && results.limitsCount) {
+                            Text("Other iPhones that sync still apply their own limits, and what they delete is deleted here too.",
+                                 comment: "Result options footer, with iCloud sync on and a retention limit turned off on this iPhone.")
+                        }
+                        if let problem = iCloudProblem {
+                            Text(problem).foregroundStyle(.orange)
+                        } else if let state = results.syncState {
+                            ICloudSyncLine(state: state)
+                        }
+                    }
+                }
+                .task(id: results.syncsWithICloud) {
+                    iCloudStatus = nil
+                    guard results.syncsWithICloud else { return }
+                    iCloudStatus = try? await CKContainer(identifier: HackResultStore.cloudContainer).accountStatus()
+                }
             }
-            .closesForControlStart($confirmingClear)
-            .closesForControlStart($confirmingSync)
-            .confirmationDialog("Clear all hack results?", isPresented: $confirmingClear, titleVisibility: .visible) {
-                Button("Clear results", role: .destructive) { results.clear() }
-            } message: {
-                Text(results.syncsWithICloud
-                     ? LocalizedStringResource("This removes every saved result from this iPhone, from iCloud, and from your other iPhones that sync with it. It can't be undone.")
-                     : LocalizedStringResource("This removes every saved result from this iPhone. It can't be undone."))
+            if !results.records.isEmpty || !results.drops.isEmpty {
+                Section {
+                    Button("Clear results", role: .destructive) { confirmingClear = true }
+                }
             }
+        }
+        .closesForControlStart($confirmingClear)
+        .closesForControlStart($confirmingSync)
+        .closesForControlStart($pendingLimits)
+        .alert(Text("Delete older results?",
+                    comment: "Result options: asked when turning on a retention limit would delete saved results."),
+               isPresented: Binding(get: { pendingLimits != nil }, set: { if !$0 { pendingLimits = nil } }),
+               presenting: pendingLimits) { limits in
+            Button("Delete", role: .destructive) { results.setLimits(age: limits.age, count: limits.count) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text(results.syncsWithICloud
+                 ? LocalizedStringResource("Saved hacks and item drops beyond this limit are deleted now, also from iCloud and your other iPhones that sync with it. It can't be undone.",
+                                           comment: "Result options: message when turning on a retention limit deletes saved results, with iCloud sync on.")
+                 : LocalizedStringResource("Saved hacks and item drops beyond this limit are deleted now. It can't be undone.",
+                                           comment: "Result options: message when turning on a retention limit deletes saved results."))
+        }
+        .confirmationDialog("Clear all hack results?", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("Clear results", role: .destructive) { results.clear() }
+        } message: {
+            Text(results.syncsWithICloud
+                 ? LocalizedStringResource("This removes every saved result from this iPhone, from iCloud, and from your other iPhones that sync with it. It can't be undone.")
+                 : LocalizedStringResource("This removes every saved result from this iPhone. It can't be undone."))
         }
     }
 

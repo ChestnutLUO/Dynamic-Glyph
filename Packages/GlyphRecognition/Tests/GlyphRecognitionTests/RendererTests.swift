@@ -87,8 +87,8 @@ struct RendererTests {
                                               | CGBitmapInfo.byteOrder32Little.rawValue) else {
                 throw CocoaError(.featureUnsupported)
             }
-            GlyphDisplayRenderer(table: table).draw(snapshot, in: context, size: size, atUptime: 10,
-                                                    windowCornerRadius: windowCornerRadius)
+            GlyphDisplayRenderer(table: table)
+                .draw(snapshot, in: context, size: size, atUptime: 10, windowCornerRadius: windowCornerRadius)
         }
         // Row zero of the buffer is the top row of the image, both for a
         // bitmap context and for the pixel buffer the display layer is handed.
@@ -109,14 +109,56 @@ struct RendererTests {
     private func snapshot(slots: [SlotObservation], expected: Int?,
                           outlook: SequenceOutlook = .unavailable,
                           state: TrackingState = .presenting, inputSlotIndex: Int? = nil,
-                          gear: GearDropDisplay? = nil) -> GlyphDisplaySnapshot {
+                          obstructed: Bool = false, gear: GearDropDisplay? = nil,
+                          hackOver: Bool? = nil) -> GlyphDisplaySnapshot {
         GlyphDisplaySnapshot(
             captureSessionID: CaptureSessionID(rawValue: 1), hackID: 1, revision: 1,
             liveness: .live, state: state, phaseSource: .headerText,
             acceptance: .trackingSequence, sourceFrameTime: 5, evidenceArrivalUptime: 10,
             expectedSlotCount: expected, slots: slots, currentSlotIndex: nil, inputSlotIndex: inputSlotIndex,
-            slotCountConflict: false, isFrozen: false, provisionalGlyph: nil,
-            provisionalExtensionCount: 0, outlook: outlook, calibrationSummary: "11 rings", gear: gear)
+            indicatorsObstructed: obstructed, slotCountConflict: false, isFrozen: false, provisionalGlyph: nil,
+            provisionalExtensionCount: 0, outlook: outlook, calibrationSummary: "11 rings", gear: gear,
+            hackOver: hackOver)
+    }
+
+    /// A field report: after the hack and its gear read the
+    /// window went back to the finished hack's Glyphs.
+    @Test("Once its hack is over the window draws what it draws before any hack, not the hack's Glyphs")
+    func finishedHackLeaves() throws {
+        let slots = (0..<4).map { SlotObservation(index: $0, status: .missing, glyph: nil) }
+        let idle = try render(snapshot(slots: [], expected: nil, state: .inactive), table: nil)
+        let over = try render(snapshot(slots: slots, expected: 4, state: .interrupted, hackOver: true), table: nil)
+        let lost = try render(snapshot(slots: slots, expected: 4, state: .interrupted, hackOver: false), table: nil)
+        var overChanged = 0, lostChanged = 0
+        for y in 0..<Int(size.height) {
+            for x in 0..<Int(size.width) {
+                if idle[x, y] != over[x, y] { overChanged += 1 }
+                if idle[x, y] != lost[x, y] { lostChanged += 1 }
+            }
+        }
+        #expect(overChanged == 0, "\(overChanged) pixels differ from the idle window")
+        #expect(lostChanged > 100, "a hack lost from sight mid-way keeps its tiles")
+        // The result panel hides the slot row, which the tracker can report
+        // as covered while it still holds the input phase.
+        for state in [TrackingState.input, .interrupted] {
+            let covered = try render(snapshot(slots: slots, expected: 4, state: state, obstructed: true,
+                                              hackOver: true), table: nil)
+            var coveredChanged = 0
+            for y in 0..<Int(size.height) {
+                for x in 0..<Int(size.width) where idle[x, y] != covered[x, y] { coveredChanged += 1 }
+            }
+            #expect(coveredChanged == 0, "\(state), row covered: \(coveredChanged) pixels differ from the idle window")
+        }
+        // Gear being read after the hack is still shown in its place.
+        let gear = GearDropDisplay(state: .reading, hackID: 1, waitingCount: 1)
+        let reading = try render(snapshot(slots: slots, expected: 4, state: .interrupted, gear: gear,
+                                          hackOver: true), table: nil)
+        let gearOnly = try render(snapshot(slots: [], expected: nil, state: .completed, gear: gear), table: nil)
+        var gearChanged = 0
+        for y in 0..<Int(size.height) {
+            for x in 0..<Int(size.width) where reading[x, y] != gearOnly[x, y] { gearChanged += 1 }
+        }
+        #expect(gearChanged == 0, "\(gearChanged) pixels differ from the gear status")
     }
 
     @Test("PiP renders gear status after a hack without replacing active Glyph tiles")

@@ -164,8 +164,13 @@ struct GearReportBuilder {
         try encoder.encode(manifest).write(to: folder.appendingPathComponent("report.json"))
     }
 
+    /// The hack's own rows, whenever they were written: the lazy portal
+    /// level's come after its gear, sometimes at capture stop.
+    static let hackRowKinds: Set<String> = ["queue", "portalLevel", "portalLevelAwaited", "portalLevelLate"]
+
     /// The group's own rows, the rows timed within `logMargin` of it, and the
-    /// hack's queue and portal level rows, in the log's order and as written.
+    /// hack's queue and portal level rows, the portal screens read for it
+    /// among them, in the log's order and as written.
     static func logLines(_ log: String, group: GearDropSummary?, hackID: Int?) -> [String] {
         log.split(separator: "\n", omittingEmptySubsequences: true).compactMap { line -> String? in
             guard let data = line.data(using: .utf8),
@@ -180,9 +185,9 @@ struct GearReportBuilder {
                     return String(line)
                 }
             }
-            if let hackID, kind == "queue" || kind == "portalLevel", row["hackID"] as? Int == hackID {
-                return String(line)
-            }
+            guard let hackID, let kind else { return nil }
+            if hackRowKinds.contains(kind), row["hackID"] as? Int == hackID { return String(line) }
+            if kind == "portalScreen", row["keptFor"] as? Int == hackID { return String(line) }
             return nil
         }
     }

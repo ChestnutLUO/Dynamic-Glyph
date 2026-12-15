@@ -298,9 +298,10 @@ struct WindowLowerEdgeTests {
         }
     }
 
-    @Test("A window whose edge or interior is unlike ours leaves no row", arguments: Impostor.allCases)
+    @Test("A window whose edge or interior is unlike ours is rejected by windowLowerEdge, while the intact lower half of the five hexagons still reads via the fixed-grid fallback",
+          arguments: Impostor.allCases)
     func impostors(impostor: Impostor) throws {
-        for (file, _, _) in Self.cutFrames {
+        for (file, highlight, timer) in Self.cutFrames {
             var canvas = Canvas(try Self.band(file))
             impostor.paint(&canvas)
             let band = try canvas.band()
@@ -308,9 +309,7 @@ struct WindowLowerEdgeTests {
             let lastCovered = try #require(Self.lastCoveredRow(band), Comment(rawValue: label))
             #expect(SlotStripReader().windowLowerEdge(band, lastCoveredRow: lastCovered) == nil,
                     Comment(rawValue: label))
-            #expect(throws: SlotStripRejection.self, Comment(rawValue: label)) {
-                try Self.bothArms(band, label).get()
-            }
+            Self.expectFiveSlots(Self.bothArms(band, label), highlight: highlight, timer: timer, label)
         }
     }
 

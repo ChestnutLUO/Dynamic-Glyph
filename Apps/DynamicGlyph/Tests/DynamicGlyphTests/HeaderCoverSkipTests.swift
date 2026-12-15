@@ -184,6 +184,45 @@ struct HeaderCoverSkipTests {
         #expect(reads.values == [0.25] && renders.values.count == 1)
     }
 
+    @Test("Covered skip holds header cadence so 20 Hz frames skip FloatingWindowFinder without blocking panels")
+    func holdsHeaderCadenceWithoutBlockingPanels() async throws {
+        let frame = try HeaderWindowMaskTests.frame()
+        let context = ResultReadContext(sessionID: session, hackID: 1, glyphs: ["xm"])
+        let bandCalls = ReadTimes(), reads = ReadTimes()
+        let reader = GameHeaderReader(
+            configuration: .init(skipsStillHeaders: true, skipsCoveredHeaders: true),
+            headerOperation: { _, time in reads.append(time); return Self.read.at(sourceTime: time) },
+            resultOperation: { _, ctx, time in .init(context: ctx, sourceTime: time, panelPresent: true) })
+        let lazy = GameHeaderReader.LazyFrame(width: frame.image.width, height: frame.image.height,
+                                              whole: { frame.image },
+                                              region: { frame.image.cropping(to: $0) },
+                                              topBand: { bandCalls.append(1); return frame.band })
+
+        // In hack (minimumInterval = 0.10 s) at 20 Hz: only 0.00, 0.10, 0.20 inspect topBand.
+        for step in 0..<5 {
+            let t = Double(step) * 0.05
+            #expect(reader.submit(lazy, at: t, session: session, inHack: true) == .none)
+        }
+        #expect(bandCalls.values.count == 3, "Expected 3 topBand checks at 0.00/0.10/0.20, got \(bandCalls.values.count)")
+        #expect(reader.snapshotMetrics().headerSkippedCoveredInHack == 3)
+
+        // Outside hack (headerInterval = 0.50 s) at 20 Hz from 0.25 to 0.80 s:
+        // 0.25..0.65 are held from 0.20 s; only 0.70 s inspects topBand; 0.75..0.80 are held.
+        for step in 5...16 {
+            let t = Double(step) * 0.05
+            #expect(reader.submit(lazy, at: t, session: session, headerInterval: 0.5, inHack: false) == .none)
+        }
+        #expect(bandCalls.values.count == 4, "Expected 1 outside check at 0.70 s, got \(bandCalls.values.count - 3)")
+        #expect(reader.snapshotMetrics().headerSkippedCoveredOutside == 1)
+
+        // While cadence is held (0.85 s, 150 ms after 0.70 s), a result read is still admitted immediately.
+        #expect(reader.submit(lazy, at: 0.85, session: session, resultContext: context,
+                              panelCandidate: true, headerInterval: 0.5, inHack: false) == .read(.result))
+        try await finish(reader)
+        #expect(reader.takeResult()?.evidence.sourceTime == 0.85)
+        #expect(reads.values.isEmpty)
+    }
+
     @Test("A covered command read reads its notice alone, renders nothing for the header, and is counted")
     func commandRead() async throws {
         try TestFixtures.requireScreenshots()
@@ -235,13 +274,13 @@ struct HeaderCoverSkipTests {
         #expect(lines.contains { $0.hasPrefix("cover out") && $0.contains(" 3") })
         #expect(lines.allSatisfy { $0.count <= 42 }, "\(lines.filter { $0.count > 42 })")
         #expect(PowerMetric.headerCovered.allSatisfy { $0.label.count <= 11 && !PowerMetric.topLevel.contains($0) })
-        #expect(Array(PowerMetric.allCases.suffix(2)) == PowerMetric.headerCovered,
-                "Added at the end, so the raw values before keep their order")
+        #expect(Array(PowerMetric.allCases.suffix(8).prefix(2)) == PowerMetric.headerCovered,
+                "Added after the cases before it, so their raw values keep their order")
     }
 
-    @Test("The cut is last among the cuts, off by default and honoured by the Swift engine")
+    @Test("The cut follows the cuts before it, is off by default and honoured by the Swift engine")
     func cutConventions() {
-        #expect(RecognitionCut.allCases.last == .headerCoverSkip)
+        #expect(RecognitionCut.allCases.suffix(5).first == .headerCoverSkip)
         #expect(!AppPreferences.defaultRecognitionCuts.contains(.headerCoverSkip))
         #expect(RecognitionCut.swiftEngineCuts.contains(.headerCoverSkip))
     }

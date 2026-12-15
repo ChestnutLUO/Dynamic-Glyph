@@ -121,13 +121,15 @@ enum CxxGearValues {
             titleLanguage: language(value.titleLanguage ?? .english))
     }
 
-    static func evidence(_ value: gl_gear_evidence) -> GearDropFrameEvidence {
+    /// `bodyOffset` crosses the ABI beside the struct, which lacks it
+    /// (`gl_gear_parser_read_with_body_offset`).
+    static func evidence(_ value: gl_gear_evidence, bodyOffset: Double? = nil) -> GearDropFrameEvidence {
         GearDropFrameEvidence(
             sourceTime: value.sourceTime, stage: stage(value.stage),
             bounds: value.hasBounds ? GearDropPanelBounds(top: value.bounds.top, bottom: value.bounds.bottom) : nil,
             entries: entries(value.entries, value.entryCount), unreadableRows: Int(value.unreadableRows),
             effects: value.hasEffects ? strings(value.effects, value.effectCount) : nil,
-            titleLanguage: value.hasTitleLanguage ? language(value.titleLanguage) : nil)
+            titleLanguage: value.hasTitleLanguage ? language(value.titleLanguage) : nil, bodyOffset: bodyOffset)
     }
 
     static func summary(_ value: GearDropSummary, in arena: CxxGearArena) -> gl_gear_summary {
@@ -136,7 +138,8 @@ enum CxxGearValues {
                 stage: stage(panel.stage), entries: arena.array(panel.entries.map { entry($0, in: arena) }),
                 entryCount: Int32(clamping: panel.entries.count), partial: panel.partial,
                 hasEffects: panel.effects != nil, effects: arena.strings(panel.effects ?? []),
-                effectCount: Int32(clamping: panel.effects?.count ?? 0))
+                effectCount: Int32(clamping: panel.effects?.count ?? 0),
+                bonusTitleUnderName: panel.bonusTitleUnderName)
         }
         return gl_gear_summary(
             groupID: Int64(value.groupID), startedAt: value.startedAt, closedAt: value.closedAt,
@@ -151,7 +154,8 @@ enum CxxGearValues {
             UnsafeBufferPointer(start: base, count: Int(max(value.panelCount, 0))).map { panel in
                 GearDropSummary.Panel(stage: stage(panel.stage), entries: entries(panel.entries, panel.entryCount),
                                       partial: panel.partial,
-                                      effects: panel.hasEffects ? strings(panel.effects, panel.effectCount) : nil)
+                                      effects: panel.hasEffects ? strings(panel.effects, panel.effectCount) : nil,
+                                      bonusTitleUnderName: panel.bonusTitleUnderName)
             }
         } ?? []
         let association = Int(value.association.rawValue)
@@ -220,10 +224,14 @@ public final class CxxGearDropTracker: GearDropTracking {
         return call(&summary) ? CxxGearValues.summary(summary) : nil
     }
 
+    /// `bodyOffset` crosses the ABI beside the struct, which lacks it.
     public func accept(_ evidence: GearDropFrameEvidence) -> GearDropSummary? {
         let arena = CxxGearArena()
         var value = CxxGearValues.evidence(evidence, in: arena)
-        return withExtendedLifetime(arena) { closed { gl_gear_tracker_accept(handle, &value, $0) } }
+        let offset = gc_opt_double(has: evidence.bodyOffset != nil, value: evidence.bodyOffset ?? 0)
+        return withExtendedLifetime(arena) {
+            closed { gl_gear_tracker_accept_with_body_offset(handle, &value, offset, $0) }
+        }
     }
 
     public func observe(at time: Double, panelCandidate: Bool, continuityLost: Bool = false,
@@ -410,9 +418,11 @@ public final class CxxGearDropTextParser: GearDropTextParsing, @unchecked Sendab
                 leadingWords: arena.array(leading), leadingWordCount: Int32(leading.count))
         }
         let titles = GameText.allBonusTitles.sorted()
+        let bounties = GameText.allBountyTitles.sorted()
         let created = withExtendedLifetime(arena) {
             gl_gear_parser_create(CxxGearValues.language(language), arena.array(tables), Int32(tables.count),
-                                  arena.strings(titles), Int32(titles.count))
+                                  arena.strings(titles), Int32(titles.count),
+                                  arena.strings(bounties), Int32(bounties.count))
         }
         // Only malformed arguments fail, and these come from GameText.
         handle = CxxGearValues.created(created, "parser")
@@ -428,13 +438,15 @@ public final class CxxGearDropTextParser: GearDropTextParsing, @unchecked Sendab
         }
         lock.lock(); defer { lock.unlock() }
         var evidence = gl_gear_evidence()
+        var bodyOffset = gc_opt_double()
         withExtendedLifetime(arena) {
             cLines.withUnsafeBufferPointer { buffer in
-                gl_gear_parser_read(handle, buffer.baseAddress, Int32(clamping: buffer.count),
-                                    gc_panel_bounds(top: bounds.top, bottom: bounds.bottom), time, &evidence)
+                gl_gear_parser_read_with_body_offset(handle, buffer.baseAddress, Int32(clamping: buffer.count),
+                                                     gc_panel_bounds(top: bounds.top, bottom: bounds.bottom), time,
+                                                     &evidence, &bodyOffset)
             }
         }
-        return CxxGearValues.evidence(evidence)
+        return CxxGearValues.evidence(evidence, bodyOffset: bodyOffset.has ? bodyOffset.value : nil)
     }
 
     public func showsUntitledPanel(lines: [ResultTextLine], bounds: GearDropPanelBounds, at time: Double) -> Bool {

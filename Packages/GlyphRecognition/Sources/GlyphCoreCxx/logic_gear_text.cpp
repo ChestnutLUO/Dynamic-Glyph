@@ -418,6 +418,28 @@ int distance(const std::string &first, const std::string &second) {
     return previous[b.size()];
 }
 
+/* `GameText.isCountdown(_:)`: the whole line, trimmed, is one or two groups
+ * of one to three ASCII digits, each followed by d, h, m or s, with optional
+ * spaces between, such as "6d 12h". */
+bool isCountdownLabel(const std::string &text) {
+    const std::string trimmed = trimmedWhitespace(text);
+    size_t index = 0;
+    int groups = 0;
+    while (index < trimmed.size()) {
+        if (groups == 2) return false;
+        while (groups > 0 && index < trimmed.size() && trimmed[index] == ' ') ++index;
+        size_t start = index;
+        while (index < trimmed.size() && trimmed[index] >= '0' && trimmed[index] <= '9') ++index;
+        size_t digits = index - start;
+        if (digits < 1 || digits > 3 || index >= trimmed.size()) return false;
+        char unit = trimmed[index];
+        if (unit != 'd' && unit != 'h' && unit != 'm' && unit != 's') return false;
+        ++index;
+        ++groups;
+    }
+    return groups > 0;
+}
+
 }  // namespace
 
 }  // namespace glyphgear
@@ -428,11 +450,15 @@ struct gl_gear_parser {
     gc_language language = GC_LANGUAGE_ENGLISH;
     std::vector<Pack> packs;
     std::set<std::string> allBonusTitles;
+    std::set<std::string> allBountyTitles;
     std::string lastItem;
     EvidenceExport output;
 
     double lineFloor() const { return language == GC_LANGUAGE_ENGLISH ? 0.5 : 0.3; }
     double titleFloor() const { return language == GC_LANGUAGE_ENGLISH ? 0.7 : 0.5; }
+    /* GearDropTextParser.secondTitleBottom and secondTitleHeight. */
+    static constexpr double secondTitleBottom = 0.061;
+    static constexpr double secondTitleHeight = 0.027;
 
     /* GameText.title(_:) */
     Title title(const std::string &text) const {
@@ -441,6 +467,7 @@ struct gl_gear_parser {
             if (pack.bonusTitle == key) return Title::bonus;
         for (const Pack &pack : packs)
             if (pack.bountyTitle == key) return Title::bounty;
+        if (allBountyTitles.count(key) != 0) return Title::bounty;
         if (allBonusTitles.count(key) != 0) return Title::unsupported;
         std::vector<std::string> characters = graphemes(key);
         for (const Pack &pack : packs)
@@ -691,14 +718,15 @@ Evidence gl_gear_parser::read(const std::vector<Line> &lines, gc_panel_bounds bo
     std::vector<const Line *> titles;
     for (const Line *line : contained)
         if (line->y + line->height / 2 < bounds.top + 0.045) titles.push_back(line);
-    if (titles.size() != 1 || !(titles.front()->confidence >= titleFloor())) return bare(GL_GEAR_STAGE_UNKNOWN);
+    if (titles.size() != 1) return bare(GL_GEAR_STAGE_UNKNOWN);
     const Line &titleLine = *titles.front();
+    const bool confident = titleLine.confidence >= titleFloor();
     std::string key = normalized(titleLine.text);
     gl_gear_stage stage;
     switch (title(titleLine.text)) {
-    case Title::bonus: stage = GL_GEAR_STAGE_BONUS; break;
-    case Title::unsupported: stage = GL_GEAR_STAGE_UNSUPPORTED; break;
-    case Title::bounty: stage = GL_GEAR_STAGE_EXCLUDED; break;
+    case Title::bonus: stage = confident ? GL_GEAR_STAGE_BONUS : GL_GEAR_STAGE_UNKNOWN; break;
+    case Title::unsupported: stage = confident ? GL_GEAR_STAGE_UNSUPPORTED : GL_GEAR_STAGE_UNKNOWN; break;
+    case Title::bounty: stage = confident ? GL_GEAR_STAGE_EXCLUDED : GL_GEAR_STAGE_UNKNOWN; break;
     case Title::message: stage = GL_GEAR_STAGE_UNKNOWN; break;
     case Title::other:
         stage = key.empty() || distance(key, "bonusitems") <= 3 || distance(key, "bountyclaimed") <= 3
@@ -707,12 +735,44 @@ Evidence gl_gear_parser::read(const std::vector<Line> &lines, gc_panel_bounds bo
         break;
     }
     if (stage != GL_GEAR_STAGE_PORTAL && stage != GL_GEAR_STAGE_BONUS) return bare(stage);
-    Body parsed = body(contained, bounds);
+    // GearDropTextParser.secondBonusTitle: a Bonus title the parser's packs
+    // know, at the title floor, as the only line directly under the title
+    // band, under a portal's name. The body is then laid out one title line
+    // lower (`bodyOffset`).
+    const Line *bonusTitleLine = &titleLine;
+    std::optional<double> bodyOffset;
+    if (stage == GL_GEAR_STAGE_PORTAL) {
+        std::vector<const Line *> second;
+        for (const Line *line : contained)
+            if (line->y + line->height / 2 >= bounds.top + 0.045 &&
+                line->y + line->height / 2 < bounds.top + secondTitleBottom)
+                second.push_back(line);
+        if (second.size() == 1 && second.front()->confidence >= titleFloor() &&
+            title(second.front()->text) == Title::bonus) {
+            stage = GL_GEAR_STAGE_BONUS;
+            bonusTitleLine = second.front();
+            bodyOffset = secondTitleHeight;
+        }
+    }
+    gc_panel_bounds bodyBounds = bounds;
+    if (bodyOffset) bodyBounds.top = bounds.top + *bodyOffset;
+    Body parsed = body(contained, bodyBounds);
+    if (!confident) {
+        bool hasDropBody = !parsed.effects.empty();
+        for (const Entry &entry : parsed.entries) {
+            if (entry.item) {
+                hasDropBody = true;
+                break;
+            }
+        }
+        if (!hasDropBody) return bare(GL_GEAR_STAGE_UNKNOWN);
+    }
     Evidence evidence = bare(stage);
     evidence.entries = std::move(parsed.entries);
     evidence.unreadableRows = parsed.unreadable;
     if (parsed.effects.size() == 1) evidence.effects = parsed.effects;
-    if (stage == GL_GEAR_STAGE_BONUS) evidence.titleLanguage = bonusTitleLanguage(titleLine.text);
+    if (stage == GL_GEAR_STAGE_BONUS) evidence.titleLanguage = bonusTitleLanguage(bonusTitleLine->text);
+    evidence.bodyOffset = bodyOffset;
     return evidence;
 }
 
@@ -726,8 +786,9 @@ gl_gear_parser::Body gl_gear_parser::body(const std::vector<const Line *> &conta
         std::optional<std::string> label;
         if (line->confidence >= titleFloor() && line->y + line->height / 2 < bounds.top + 0.09)
             label = effect(line->text);
+        // A countdown of the map behind the translucent panel is no row.
         if (label) effectSet.insert(*label);
-        else items.push_back(line);
+        else if (!isCountdownLabel(line->text)) items.push_back(line);
     }
     std::vector<std::string> effects(effectSet.begin(), effectSet.end());
     std::map<int32_t, std::vector<const Line *>> rows;
@@ -787,9 +848,11 @@ bool gl_gear_parser::showsUntitledPanel(const std::vector<Line> &lines, gc_panel
 extern "C" {
 
 gl_gear_parser *gl_gear_parser_create(gc_language language, const gl_gear_text_table *tables, int32_t tableCount,
-                                      const gc_string *allBonusTitles, int32_t allBonusTitleCount) {
+                                      const gc_string *allBonusTitles, int32_t allBonusTitleCount,
+                                      const gc_string *allBountyTitles, int32_t allBountyTitleCount) {
     if (tableCount < 0 || (tableCount > 0 && tables == nullptr) || allBonusTitleCount < 0 ||
-        (allBonusTitleCount > 0 && allBonusTitles == nullptr) || static_cast<int>(language) < 0 ||
+        (allBonusTitleCount > 0 && allBonusTitles == nullptr) || allBountyTitleCount < 0 ||
+        (allBountyTitleCount > 0 && allBountyTitles == nullptr) || static_cast<int>(language) < 0 ||
         static_cast<int>(language) > static_cast<int>(GC_LANGUAGE_KOREAN))
         return nullptr;
     auto characterLists = [](const gc_string *strings, int32_t count) {
@@ -821,6 +884,8 @@ gl_gear_parser *gl_gear_parser_create(gc_language language, const gl_gear_text_t
     }
     for (int32_t index = 0; index < allBonusTitleCount; ++index)
         parser->allBonusTitles.insert(toString(allBonusTitles[index]));
+    for (int32_t index = 0; index < allBountyTitleCount; ++index)
+        parser->allBountyTitles.insert(toString(allBountyTitles[index]));
     return parser;
 }
 
@@ -841,6 +906,12 @@ bool gl_gear_parser_parse_entry(gl_gear_parser *parser, gc_string text, int32_t 
 
 void gl_gear_parser_read(gl_gear_parser *parser, const gl_gear_text_line *lines, int32_t count,
                          gc_panel_bounds bounds, double time, gl_gear_evidence *out) {
+    gl_gear_parser_read_with_body_offset(parser, lines, count, bounds, time, out, nullptr);
+}
+
+void gl_gear_parser_read_with_body_offset(gl_gear_parser *parser, const gl_gear_text_line *lines, int32_t count,
+                                          gc_panel_bounds bounds, double time, gl_gear_evidence *out,
+                                          gc_opt_double *bodyOffset) {
     if (parser == nullptr || out == nullptr) return;
     std::vector<gl_gear_parser::Line> converted;
     for (int32_t index = 0; lines != nullptr && index < count; ++index) {
@@ -848,7 +919,10 @@ void gl_gear_parser_read(gl_gear_parser *parser, const gl_gear_text_line *lines,
         converted.push_back(gl_gear_parser::Line{toString(line.text), line.confidence, line.x, line.y, line.width,
                                                  line.height});
     }
-    parser->output.fill(parser->read(converted, bounds, time), out);
+    Evidence evidence = parser->read(converted, bounds, time);
+    if (bodyOffset != nullptr)
+        *bodyOffset = gc_opt_double{evidence.bodyOffset.has_value(), evidence.bodyOffset.value_or(0)};
+    parser->output.fill(std::move(evidence), out);
 }
 
 bool gl_gear_parser_shows_untitled_panel(gl_gear_parser *parser, const gl_gear_text_line *lines, int32_t count,
@@ -862,6 +936,8 @@ bool gl_gear_parser_shows_untitled_panel(gl_gear_parser *parser, const gl_gear_t
     }
     return parser->showsUntitledPanel(converted, bounds, time);
 }
+
+bool gl_gear_is_countdown(gc_string text) { return isCountdownLabel(toString(text)); }
 
 bool gl_gear_position(const gl_gear_text_line *line, gc_panel_bounds bounds, int32_t *out) {
     if (line == nullptr) return false;

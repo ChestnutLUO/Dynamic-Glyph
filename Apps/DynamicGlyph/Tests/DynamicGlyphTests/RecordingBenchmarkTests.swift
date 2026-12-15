@@ -175,13 +175,14 @@ struct RecordingBenchmarkTests {
         #expect(BenchmarkReport.clock(61.25, tenths: true) == "1:01.2" || BenchmarkReport.clock(61.25, tenths: true) == "1:01.3")
     }
 
-    @Test("A run's report counts the header work, the window mask's and cover skip's skips and what the plane gate, the settle cuts and the gear read cuts held back")
+    @Test("A run's report counts the header work, the window mask's and cover skip's skips, the portal pictures kept and what the plane gate, the settle cuts and the gear read cuts held back")
     func reportWorkRows() {
         let meter = PowerMeter(clock: { 0 }, cpuTime: { 0 }, thermalState: { 0 })
         meter.reset()
         meter.count(.headerInHack, 30)
         meter.count(.footerGated, 12)
         meter.count(.portalHeld, 18)
+        meter.count(.portalKept, 7)
         meter.count(.gearHeld, 44)
         meter.count(.resultHeld, 27)
         meter.count(.gearRedRowSkipped, 702)
@@ -208,6 +209,8 @@ struct RecordingBenchmarkTests {
             #expect(held?.split(separator: " ").contains("18") == true, "\(pace.label)")
             // Eighteen in two minutes of movie.
             #expect((held?.split(separator: " ").contains("9") == true) == (pace == .realTime), "\(pace.label)")
+            let kept = lines.first { $0.hasPrefix(PowerMetric.portalKept.label) }
+            #expect(kept?.split(separator: " ").contains("7") == true, "\(pace.label)")
             let gear = lines.first { $0.hasPrefix(PowerMetric.gearHeld.label) }
             #expect(gear?.split(separator: " ").contains("44") == true, "\(pace.label)")
             let result = lines.first { $0.hasPrefix(PowerMetric.resultHeld.label) }

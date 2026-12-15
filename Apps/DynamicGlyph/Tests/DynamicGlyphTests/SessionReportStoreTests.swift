@@ -31,6 +31,25 @@ struct SessionReportStoreTests {
         #expect(reports[0].startedAt == expected)
     }
 
+    @Test("Delete all removes every session but the running one, and nothing that is not a session")
+    func deletesAllButTheRunningSession() throws {
+        let root = try TemporaryDirectory("reports")
+        _ = try makeSession("spikeB-2001-01-01T00-00-00Z", in: root.url)
+        _ = try makeSession("spikeB-2001-01-02T00-00-00Z", in: root.url, video: true)
+        _ = try makeSession("spikeB-2001-01-03T00-00-00Z", in: root.url)
+        try Data("x".utf8).write(to: root.url.appendingPathComponent("glyph_line.csv"))
+        let store = SessionReportStore(root: root.url)
+
+        let kept = try store.deleteAll(keeping: "spikeB-2001-01-03T00-00-00Z")
+        #expect(kept.isEmpty)
+        #expect(try store.reports().map(\.name) == ["spikeB-2001-01-03T00-00-00Z"])
+        #expect(FileManager.default.fileExists(atPath: root.url.appendingPathComponent("glyph_line.csv").path))
+
+        // With no session running, the last one goes too.
+        #expect(try store.deleteAll().isEmpty)
+        #expect(try store.reports().isEmpty)
+    }
+
     @Test("A folder name that is not a stamp has no start date rather than a wrong one")
     func unparseableStamp() {
         #expect(SessionReportStore.startDate(of: "spikeB-copy") == nil)

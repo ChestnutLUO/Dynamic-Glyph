@@ -15,9 +15,11 @@ struct SettingsView: View {
     private var isBusy: Bool { engine.isCapturing || engine.isPreparing || engine.isStopping }
     /// `AppPreferences.playerFaction`'s key: empty until the player sets it.
     @AppStorage("game.playerFaction") private var playerFactionCode = ""
-    /// The Recognition engine row's value, following its page and Diagnostics.
-    @State private var recognitionSelection = RecognitionEngineSelection(AppPreferences())
     @Environment(AppearanceStore.self) private var appearance
+    @State private var showingWhatsNew = false
+    /// This version's What's New, or the newest before it.
+    private let whatsNew = WhatsNewPolicy.latest(current: AppVersion(ReviewPromptRecord.currentVersion),
+                                                 catalog: WhatsNewCatalog.releases)
 
     var body: some View {
         NavigationStack {
@@ -33,6 +35,9 @@ struct SettingsView: View {
                         onRunSetup()
                     }
                     .disabled(isBusy)
+                    if let whatsNew {
+                        Button("What's new in \(whatsNew.version.description)") { showingWhatsNew = true }
+                    }
                     LabeledContent("Version", value: SupportContact.appVersion)
                 }
                 #if targetEnvironment(simulator)
@@ -59,8 +64,10 @@ struct SettingsView: View {
             // rectangle behind the Dynamic Island. Fade them, as Home does.
             .softTopScrollEdge()
             .navigationTitle("Settings")
+            .sheet(isPresented: $showingWhatsNew) {
+                if let whatsNew { WhatsNewView(engine: engine, releases: [whatsNew]) }
+            }
         }
-        .onReceive(RecognitionEngineSelection.changes) { recognitionSelection = $0 }
     }
 
     // MARK: - Reading
@@ -128,17 +135,9 @@ struct SettingsView: View {
                 }
             }
             NavigationLink {
-                RecognitionEngineSettingsPage(engine: engine)
+                ResultsSettingsPage(engine: engine, results: engine.results)
             } label: {
-                LabeledContent {
-                    Text(verbatim: recognitionSelection.label)
-                } label: {
-                    Label {
-                        Text("Recognition engine")
-                    } icon: {
-                        SettingsIcon(systemName: "cpu", background: SettingsSquare.brown)
-                    }
-                }
+                ResultsSettingsRow(engine: engine, results: engine.results)
             }
         } header: {
             Text(LocalizedStringResource("settings.group.reading", defaultValue: "Reading",
@@ -146,13 +145,12 @@ struct SettingsView: View {
         } footer: {
             // The one footer on the main page besides Get support's: what the
             // switch does, beside it.
-            if showsGlyphAssistance {
+            if showsGlyphAssistance, (!engine.glyphAssistancePreferred || isBusy) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(engine.glyphAssistancePreferred
-                         ? LocalizedStringResource("Follows each Glyph hack and shows its sequence while you draw, using your Glyph list.",
-                                                   comment: "Settings footer: Glyph assistance on. Shown only once a Glyph list is loaded.")
-                         : LocalizedStringResource("Off: only the item panels after each hack are read and counted. Your Glyph list stays saved.",
-                                                   comment: "Settings footer: Glyph assistance off. Shown only once a Glyph list is loaded."))
+                    if !engine.glyphAssistancePreferred {
+                        Text(LocalizedStringResource("Off: only the item panels after each hack are read and counted. Your Glyph list stays saved.",
+                                                     comment: "Settings footer: Glyph assistance off. Shown only once a Glyph list is loaded."))
+                    }
                     if isBusy { Text("Changes to reading apply the next time you tap Start.") }
                 }
             }
@@ -188,19 +186,41 @@ struct SettingsView: View {
             NavigationLink {
                 FloatingWindowSettingsPage(engine: engine)
             } label: {
-                Label {
-                    Text("Floating window")
-                } icon: {
-                    SettingsIcon(systemName: "pip.fill", background: SettingsSquare.indigo)
+                LabeledContent {
+                    rowValue(engine.pipEnabled ? .on : .off)
+                } label: {
+                    Label {
+                        Text("Floating window")
+                    } icon: {
+                        SettingsIcon(systemName: "pip.fill", background: SettingsSquare.indigo)
+                    }
                 }
             }
             NavigationLink {
                 DynamicIslandSettingsPage(engine: engine)
             } label: {
-                Label {
-                    Text("Dynamic Island")
-                } icon: {
-                    SettingsIcon(systemName: "capsule.fill", background: SettingsSquare.island)
+                LabeledContent {
+                    rowValue(engine.liveActivityEnabled && engine.activity.areActivitiesEnabled ? .on : .off)
+                } label: {
+                    Label {
+                        Text("Dynamic Island")
+                    } icon: {
+                        SettingsIcon(systemName: "capsule.fill", background: SettingsSquare.island)
+                    }
+                }
+            }
+            NavigationLink {
+                NextHackReminderSettingsPage(engine: engine)
+            } label: {
+                LabeledContent {
+                    // The page holds both reminders.
+                    rowValue(engine.nextHackReminderEnabled || engine.longCooldownRemindersEnabled ? .on : .off)
+                } label: {
+                    Label {
+                        Text("Next hack reminder")
+                    } icon: {
+                        SettingsIcon(systemName: "timer", background: SettingsSquare.orange)
+                    }
                 }
             }
             appearanceRow
@@ -283,7 +303,7 @@ struct SettingsView: View {
 
     // MARK: - Rate and source code
 
-    /// Two rows that leave the app, styled like Get support's: no header,
+    /// Three rows that leave the app, styled like Get support's: no header,
     /// no footer, no chevron.
     private var rateAndSource: some View {
         Section {
@@ -292,19 +312,7 @@ struct SettingsView: View {
             }
             Link(destination: RatingLinks.sourceCode) {
                 Label {
-                    // One text, so at large sizes both lines flow from the
-                    // leading edge like the Rate row's, and VoiceOver reads
-                    // title then subtitle. A line separator, not "\n": at
-                    // accessibility sizes the icon sits inline as the first
-                    // line's indent, and a new paragraph would get it again.
-                    // The subtitle is the label grey of Email's address, not
-                    // a shade of the link's tint.
                     Text("Source code on GitHub", comment: "Settings row that opens the app's source code on GitHub.")
-                        + Text(verbatim: "\u{2028}")
-                        + Text("If it's useful to you, give it a star.",
-                               comment: "Settings, under Source code on GitHub. A star is GitHub's bookmark.")
-                            .font(.footnote)
-                            .foregroundStyle(Color(.secondaryLabel))
                 } icon: {
                     Image(systemName: "chevron.left.forwardslash.chevron.right")
                 }
@@ -312,6 +320,18 @@ struct SettingsView: View {
             .contextMenu {
                 Button("Copy link", systemImage: "doc.on.doc") {
                     UIPasteboard.general.url = RatingLinks.sourceCode
+                }
+            }
+            Link(destination: RatingLinks.dropStatistics) {
+                Label {
+                    Text(verbatim: RatingLinks.dropStatisticsName)
+                } icon: {
+                    Image(systemName: "chart.bar.xaxis")
+                }
+            }
+            .contextMenu {
+                Button("Copy link", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.url = RatingLinks.dropStatistics
                 }
             }
         }
@@ -346,8 +366,32 @@ struct SettingsView: View {
             }
         } header: {
             Text("Get support")
-        } footer: {
-            Text("Report a problem or ask a question. For a problem with recognition, share a report from Bug reports › Session logs and reports along with your message.")
+        }
+    }
+}
+
+/// Observes `HackResults` on its own so the main Settings page does not rebuild
+/// on result store updates unless this row's value changes.
+private struct ResultsSettingsRow: View {
+    let engine: CaptureEngine
+    @ObservedObject var results: HackResults
+
+    var body: some View {
+        let isReading = results.readsResults || !engine.assistsGlyphs
+        LabeledContent {
+            if !isReading {
+                Text("Off")
+            } else if results.syncsWithICloud {
+                Text("iCloud")
+            } else {
+                Text("On")
+            }
+        } label: {
+            Label {
+                Text("Results and iCloud")
+            } icon: {
+                SettingsIcon(systemName: "rosette", background: SettingsSquare.green)
+            }
         }
     }
 }

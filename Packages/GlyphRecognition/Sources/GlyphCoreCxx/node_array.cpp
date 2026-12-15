@@ -9,6 +9,9 @@
 
 #include <algorithm>
 #include <cmath>
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 /* Swift never fuses a multiply and an add; clang does by default. */
 #ifdef __clang__
@@ -100,10 +103,23 @@ void ArrayHunter::collectRings(const gc_gray_image &image, Band band) {
         return static_cast<size_t>(y - band.top) * static_cast<size_t>(w) + static_cast<size_t>(x);
     };
     for (int32_t startY = band.top; startY < band.bottom; ++startY) {
-        for (int32_t startX = 0; startX < w; ++startX) {
-            if (pixelAt(image, startX, startY) < kRingThreshold || visited_[visitedIndex(startX, startY)]) continue;
+        const uint8_t *rowData = image.data + static_cast<size_t>(startY) * static_cast<size_t>(image.bytesPerRow);
+        const size_t visitedRowBase = static_cast<size_t>(startY - band.top) * static_cast<size_t>(w);
+        int32_t startX = 0;
+        while (startX < w) {
+#if defined(__ARM_NEON) || defined(__aarch64__)
+            while (startX + 16 <= w && vmaxvq_u8(vld1q_u8(rowData + startX)) < kRingThreshold) {
+                startX += 16;
+            }
+            if (startX >= w) break;
+#endif
+            if (rowData[startX] < kRingThreshold || visited_[visitedRowBase + static_cast<size_t>(startX)]) {
+                ++startX;
+                continue;
+            }
             stack_.push_back(startY * w + startX);
-            visited_[visitedIndex(startX, startY)] = 1;
+            visited_[visitedRowBase + static_cast<size_t>(startX)] = 1;
+            ++startX;
             int32_t count = 0;
             double sumX = 0, sumY = 0;
             int32_t minX = w, minY = image.height, maxX = 0, maxY = 0;
@@ -158,11 +174,30 @@ void ArrayHunter::collectRingsScaled(const gc_gray_image &image, Band band, int3
     const auto fullX = [&](int32_t cx) { return cx * scale; };
     const auto fullY = [&](int32_t cy) { return band.top + cy * scale; };
     for (int32_t startCY = 0; startCY < coarseRows; ++startCY) {
-        for (int32_t startCX = 0; startCX < coarseWidth; ++startCX) {
-            const size_t startIndex = static_cast<size_t>(startCY) * coarseWidth + startCX;
-            if (visited_[startIndex] || pixelAt(image, fullX(startCX), fullY(startCY)) < kRingThreshold) continue;
+        const uint8_t *rowData =
+            image.data + static_cast<size_t>(fullY(startCY)) * static_cast<size_t>(image.bytesPerRow);
+        const size_t visitedRowBase = static_cast<size_t>(startCY) * static_cast<size_t>(coarseWidth);
+        int32_t startCX = 0;
+        while (startCX < coarseWidth) {
+#if defined(__ARM_NEON) || defined(__aarch64__)
+            if (scale == 2) {
+                // Ensure `2 * (startCX + 15) + 1 < w` so `vld2q_u8` (32 bytes) stays in-bounds.
+                while (startCX + 16 <= coarseWidth && fullX(startCX) + 32 <= w) {
+                    const uint8x16x2_t pair = vld2q_u8(rowData + fullX(startCX));
+                    if (vmaxvq_u8(pair.val[0]) >= kRingThreshold) break;
+                    startCX += 16;
+                }
+                if (startCX >= coarseWidth) break;
+            }
+#endif
+            const size_t startIndex = visitedRowBase + static_cast<size_t>(startCX);
+            if (visited_[startIndex] || rowData[fullX(startCX)] < kRingThreshold) {
+                ++startCX;
+                continue;
+            }
             stack_.push_back(static_cast<int32_t>(startIndex));
             visited_[startIndex] = 1;
+            ++startCX;
             int32_t minCX = coarseWidth, minCY = coarseRows, maxCX = 0, maxCY = 0;
             while (!stack_.empty()) {
                 const int32_t index = stack_.back();

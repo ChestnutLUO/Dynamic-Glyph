@@ -39,14 +39,12 @@ struct ItemsDroppedCard: View {
     let empty: StatisticsEmptyReason
     /// The store's problem, already localized, shown in place of an empty line.
     var problem: String?
+    var onOpenDetails: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Items dropped")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                // The summary element below says it, with the total.
-                .accessibilityHidden(statistics.dropsRead > 0)
+            cardHeader(title: "Items dropped", hidesTitleFromAX: statistics.dropsRead > 0, action: onOpenDetails)
             if statistics.dropsRead == 0 {
                 Group {
                     if statistics.gearNotRead > 0 {
@@ -60,7 +58,12 @@ struct ItemsDroppedCard: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
             } else {
-                summary
+                if let onOpenDetails {
+                    Button(action: onOpenDetails) { summary }
+                        .buttonStyle(.plain)
+                } else {
+                    summary
+                }
                 if !statistics.gear.isEmpty {
                     ItemKindsRow(statistics: statistics)
                         .padding(.top, 12)
@@ -428,13 +431,12 @@ struct HacksCard: View {
     let empty: StatisticsEmptyReason
     /// The store's problem, already localized, shown in place of an empty line.
     var problem: String?
+    var onOpenDetails: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Hacks")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                .accessibilityHidden(statistics.hacks > 0)
+            cardHeader(title: "Hacks", hidesTitleFromAX: statistics.hacks > 0, action: onOpenDetails)
             if statistics.hacks == 0 {
                 StatisticsEmptyText(reason: empty, problem: problem, stream: .hacks)
                     .font(.headline)
@@ -442,31 +444,29 @@ struct HacksCard: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
             } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: statistics.hacks.formatted())
-                        .font(.title.bold()).monospacedDigit()
-                        .contentTransition(.numericText())
-                    if let line = countComparison {
-                        line.text
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                let topContent = VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: statistics.hacks.formatted())
+                            .font(.title.bold()).monospacedDigit()
+                            .contentTransition(.numericText())
+                        if let line = countComparison {
+                            line.text
+                                .font(.footnote).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
+                    .padding(.top, 2)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("Hacks"))
+                    .accessibilityValue(Text(verbatim: ([statistics.hacks.formatted()]
+                                                         + [countComparison?.sentence].compactMap { $0 }).joined(separator: ". ")))
+                    grid.padding(.top, 12)
                 }
-                .padding(.top, 2)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Hacks"))
-                .accessibilityValue(Text(verbatim: ([statistics.hacks.formatted()]
-                                                     + [countComparison?.sentence].compactMap { $0 }).joined(separator: ". ")))
-                grid.padding(.top, 12)
-                // Only where bonuses had something to compare with: against
-                // an empty interval there is no bonus change to explain.
-                if statistics.mixesLengths && change != nil && (statistics.previousHacks ?? 0) > 0 {
-                    Text(range.isShort()
-                         ? LocalizedStringResource("Hack lengths are mixed, so bonus changes aren't shown. The chart compares each length.")
-                         : LocalizedStringResource("Hack lengths are mixed, so bonus changes aren't shown. Details compares each length."))
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 10)
+                if let onOpenDetails {
+                    Button(action: onOpenDetails) { topContent }
+                        .buttonStyle(.plain)
+                } else {
+                    topContent
                 }
                 chart
             }
@@ -605,50 +605,29 @@ struct StatisticsEmptyText: View {
     }
 }
 
-// MARK: - Rows
-
-/// Summary and Options, as inset grouped rows on a card.
-struct StatisticsRowsCard: View {
-    let optionsStatus: String
-    let showSummary: () -> Void
-    let showOptions: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            row(symbol: "list.bullet.rectangle", tile: .accentColor, title: Text("Summary"),
-                subtitle: Text("Charts and tables for this period"), action: showSummary)
-            Divider().padding(.leading, 16 + 28 + 12)
-            row(symbol: "gearshape.fill", tile: Color(.systemGray), title: Text("Options"),
-                subtitle: Text(verbatim: optionsStatus), action: showOptions)
-        }
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func row(symbol: String, tile: Color, title: Text, subtitle: Text,
-                     action: @escaping () -> Void) -> some View {
+@MainActor
+@ViewBuilder
+private func cardHeader(title: LocalizedStringResource, hidesTitleFromAX: Bool, action: (() -> Void)?) -> some View {
+    if let action {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(tile, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    title.foregroundStyle(.primary)
-                    subtitle.font(.footnote).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(hidesTitleFromAX)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 16).padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
+    } else {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(hidesTitleFromAX)
     }
 }

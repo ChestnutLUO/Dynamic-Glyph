@@ -39,7 +39,7 @@ schemes:
 # for an uploaded one.
 settings:
   base:
-    DG_MARKETING_VERSION: 1.3
+    DG_MARKETING_VERSION: 1.3.5
     DG_BUILD_NUMBER: 0
     # Localizable text is extracted into each target's Localizable.xcstrings
     # at build time. English is the source; ja, zh-Hans and zh-Hant are
@@ -91,6 +91,7 @@ targets:
         com.apple.developer.icloud-container-identifiers: [iCloud.org.szres.DynamicGlyph]
         com.apple.developer.icloud-services: [CloudKit]
         aps-environment: development
+        com.apple.developer.usernotifications.time-sensitive: true
     configFiles:
       Debug: ../../Config/Build.xcconfig
       Release: ../../Config/Build.xcconfig
@@ -123,6 +124,9 @@ targets:
         # Add-only: recordings the player keeps are saved to Photos, and the
         # app never reads the library. Translated in InfoPlist.xcstrings.
         NSPhotoLibraryAddUsageDescription: Dynamic Glyph saves the screen recordings you ask for to Photos.
+        # Asked when the player chooses Alarm for long-cooldown reminders
+        # (AlarmKit, iOS 26). Translated in InfoPlist.xcstrings.
+        NSAlarmKitUsageDescription: Dynamic Glyph sets an alarm for when a long cooldown you chose to be reminded of ends.
         CFBundleDisplayName: Dynamic Glyph
         # Declared here, not as INFOPLIST_KEY_* build settings: those apply only
         # when Xcode generates the plist, and XcodeGen writes this one itself,
@@ -264,6 +268,15 @@ targets:
       - Sources/Recording/AlbumRecording.swift
       - Sources/Recording/RecordingLimitWarning.swift
       - Sources/Recording/RecordingLimitNotifications.swift
+      - Sources/Countdown/CountdownTimeline.swift
+      - Sources/Countdown/CountdownReminders.swift
+      - Sources/Countdown/CountdownDisplayPlan.swift
+      - Sources/Countdown/HackCountdownPresenter.swift
+      - Sources/Countdown/LongCooldownReminders.swift
+      - Sources/Countdown/LongCooldownPrompt.swift
+      - Sources/Reminders/ReminderAlarmPolicy.swift
+      - Sources/Reminders/ReminderSound.swift
+      - Sources/WhatsNew/WhatsNewCatalog.swift
       - Sources/Diagnostics/CaptureCounters.swift
       - Sources/Diagnostics/PowerMeter.swift
       - Sources/Diagnostics/RecordingBenchmark.swift
@@ -280,10 +293,17 @@ targets:
       - Sources/Capture/BroadcastContinuity.swift
       - Sources/Diagnostics/SnapshotSchedule.swift
       - Sources/LiveActivity/ActivityUpdateSchedule.swift
+      - Sources/LiveActivity/GlyphActivityContentState+Snapshot.swift
+      - Sources/LiveActivity/IslandDisplayMode.swift
+      # The Island's views, for the expanded Island's height.
+      - Widget/GlyphActivityViews.swift
+      - Widget/GlyphSplitBar.swift
+      - Shared/GlyphDiagramShape.swift
       - Sources/FloatingWindow/SampleBufferHostView.swift
       - Sources/FloatingWindow/PiPStartRequest.swift
       - Sources/FloatingWindow/GlyphFrameFactory.swift
       - Sources/FloatingWindow/IdleWindowPreview.swift
+      - Sources/FloatingWindow/CountdownStyleExample.swift
       - Sources/FloatingWindow/ReadingModeTint.swift
       - Sources/App/AppPreferences.swift
       - Sources/App/GlyphAssistance.swift
@@ -291,6 +311,7 @@ targets:
       - Sources/Setup/DynamicIslandSupport.swift
       - Sources/App/IngressLauncher.swift
       - Sources/Diagnostics/SessionReportStore.swift
+      - Sources/Diagnostics/EvidenceWriter.swift
       - Sources/Diagnostics/GearReport.swift
       - Sources/Diagnostics/GlyphSnapshotWriter.swift
       - Sources/Diagnostics/ResultEvidenceWriter.swift
@@ -315,13 +336,17 @@ targets:
       - Sources/Results/HackStatisticsCharts.swift
       - Sources/Results/ICloudSyncStatus.swift
       - Sources/Results/GearExport.swift
+      - Sources/Results/GearExportSelection.swift
       - Sources/Results/StatisticsWidgetSummary+Records.swift
       - Sources/Results/SummaryWidgetPublisher.swift
       - Sources/Capture/CaptureOrigin+Current.swift
       - Sources/Settings/SupportContact.swift
       - Sources/Settings/SettingsRowValue.swift
       - Sources/Settings/RecognitionEngineSelection.swift
+      - Sources/Settings/ReminderPreviewAudio.swift
       - Shared/GlyphActivityContentState.swift
+      - Shared/LongCooldownDisplay.swift
+      - Shared/AnswerLongCooldownIntent.swift
       - Shared/IslandProgress.swift
       - Shared/ControlStartRequest.swift
       - Shared/ControlCaptureState.swift
@@ -341,6 +366,12 @@ targets:
       - Sources/Intents/StopCaptureOutcome.swift
       - Sources/Intents/StatisticsShortcutPeriod.swift
       - Sources/Intents/StatisticsOpenInbox.swift
+      # A long cooldown reminder's Open Ingress: its request, the one-shot
+      # switch after the start it asks for, and the notification tap.
+      - Sources/Intents/ReminderIngressRequest.swift
+      - Sources/Intents/ReminderIngressInbox.swift
+      - Sources/Capture/IngressAfterStart.swift
+      - Sources/App/AppNotificationDelegate.swift
       # The review prompt's rules and the tips' facts, as pure logic; the
       # review request (StoreKit) stays out. The tips (TipKit) are in for
       # their datastore writes, below.

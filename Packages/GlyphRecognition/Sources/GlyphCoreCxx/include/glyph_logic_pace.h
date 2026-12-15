@@ -93,7 +93,9 @@ typedef enum gl_text_schedule_mode {
     GL_TEXT_SCHEDULE_MODE_RESULT,
     GL_TEXT_SCHEDULE_MODE_GEAR,
     GL_TEXT_SCHEDULE_MODE_PORTAL,
-    GL_TEXT_SCHEDULE_MODE_COMMAND
+    GL_TEXT_SCHEDULE_MODE_COMMAND,
+    /** Appended for the countdown readings (HackCountdowns.swift). */
+    GL_TEXT_SCHEDULE_MODE_COUNTDOWN
 } gl_text_schedule_mode;
 
 /** `GameTextSchedule.Request`. */
@@ -159,6 +161,14 @@ gl_text_schedule_take_status gl_text_schedule_take_paced(gl_text_schedule *sched
                                                          const gl_text_schedule_take_args *args,
                                                          const gl_text_schedule_pace *gearPanelPace,
                                                          gl_text_schedule_request *out);
+/** `take(at:...countdownCandidate:...)`: `gl_text_schedule_take_paced` with
+ *  `countdownCandidate`, which `gl_text_schedule_take_args` (frozen) lacks.
+ *  Appended for the countdown readings. */
+gl_text_schedule_take_status gl_text_schedule_take_countdown(gl_text_schedule *schedule,
+                                                             const gl_text_schedule_take_args *args,
+                                                             const gl_text_schedule_pace *gearPanelPace,
+                                                             bool countdownCandidate,
+                                                             gl_text_schedule_request *out);
 /** `finish(_:panelPresent:untitledPanel:)`. */
 void gl_text_schedule_finish_untitled(gl_text_schedule *schedule, gl_text_schedule_request request,
                                       bool panelPresent, bool untitledPanel);
@@ -293,6 +303,34 @@ gl_game_text_title_kind gl_game_text_title(const gl_game_text *text, gc_string l
 bool gl_game_text_effect(const gl_game_text *text, gc_string line, gc_string *out);
 /** `item(named:clipped:)`: false for nil. */
 bool gl_game_text_item(const gl_game_text *text, gc_string name, bool clipped, gc_string *out);
+
+/** A pack's cooldown message around its number, as `GameText.Table`'s
+ *  `cooldownPrefix` and `cooldownSuffix` give it (normalized; an empty
+ *  suffix means the pack has no usable template), and its burnout message
+ *  around the time, as `burnoutPrefix` and `burnoutSuffix` give it (an
+ *  empty prefix means none; the suffix may be empty). */
+typedef struct gl_game_text_cooldown_template {
+    gc_string prefix;
+    gc_string suffix;
+    gc_string burnoutPrefix;
+    gc_string burnoutSuffix;
+} gl_game_text_cooldown_template;
+
+/** `gl_game_text_create` with each pack's cooldown template, one per pack in
+ *  the same order (`templateCount` equals `packCount`, or templates are
+ *  ignored), and every language's Bounty Claimed title (`allBountyTitles`). */
+gl_game_text *gl_game_text_create_with_cooldown(gc_language language, const gl_game_text_pack *packs,
+                                                int32_t packCount, const gc_string *allBonusTitles,
+                                                int32_t allBonusTitleCount,
+                                                const gc_string *allBountyTitles, int32_t allBountyTitleCount,
+                                                const gl_game_text_cooldown_template *templates,
+                                                int32_t templateCount);
+/** `cooldown(_:)`: false for nil; `language` is the handle's own string. */
+bool gl_game_text_cooldown(const gl_game_text *text, gc_string line, int32_t *seconds, gc_string *language);
+/** `burnout(_:)`: false for nil; `language` is the handle's own string. */
+bool gl_game_text_burnout(const gl_game_text *text, gc_string line, int32_t *seconds, gc_string *language);
+/** `GameText.droneTimerSeconds(_:)`: false for nil. */
+bool gl_game_text_drone_timer(gc_string line, int32_t *seconds);
 
 /* ------------------------------------------------------------------------ */
 /* Command notices (reference: CommandNoticeParser in HackCommandSummary.swift,

@@ -112,37 +112,41 @@ struct GearTitlePassScaleTests {
     /// Owned CJK-only names; the English item pass doesn't read them.
     static let cjkTitles = ["測試傳送", "參考地標", "測試用傳送門", "测试传送门"]
 
-    @Test("A CJK-only portal name is read, constrained (one family, at most two passes) and unconstrained (one pass per family)",
+    @Test("A CJK-only portal name is read, constrained (one family, one pass) and unconstrained (one title-zone pass per family)",
           arguments: cjkTitles, [false, true])
     func cjkTitle(_ title: String, retries: Bool) throws {
-        // Scripted (`GearScriptedTitleRead`): which crop and family
-        // read a drawn name at 0.7 or more is up to the machine's Vision.
-        // Each case reads the name both ways a family can.
+        // Scripted (`GearScriptedTitleRead`): which family reads
+        // a drawn name at 0.7 or more is up to the machine's Vision. Title
+        // recovery now reads `titleZoneRect` directly (at most one pass per
+        // family), and accepts an unconfident non-reserved title when the body
+        // already parses as a drop panel.
         typealias Scripted = GearScriptedTitleRead
         let families = GearDropScreenReader.titleFamilies
         let expected = GearDropTextParser().read(lines: [Scripted.title("Reference", 1)] + Scripted.rows,
                                                  bounds: Scripted.bounds, at: 0)
         try #require(expected.stage == .portal && !expected.entries.isEmpty)
-        // (label, script, the title passes it takes)
         typealias Script = (Scripted.Crop, [String]) -> [ResultTextLine]
         let scripts: [(String, Script, [Scripted.Pass])]
         if retries {
             scripts = [
-                ("the first family reads it on the panel crop",
+                ("the first family reads it at 1.0 on the title zone",
                  { _, languages in [Scripted.title(title, languages == families[0] ? 1 : 0.5)] },
-                 [.init(crop: .panel, languages: families[0])]),
-                ("the first family at 0.5 (1.0 on the title zone, never asked), the second reads it",
-                 { crop, languages in [Scripted.title(title, crop == .zone || languages == families[1] ? 1 : 0.5)] },
-                 [.init(crop: .panel, languages: families[0]), .init(crop: .panel, languages: families[1])]),
+                 [.init(crop: .zone, languages: families[0])]),
+                ("the first family at 0.5, the second reads it at 1.0",
+                 { _, languages in [Scripted.title(title, languages == families[1] ? 1 : 0.5)] },
+                 [.init(crop: .zone, languages: families[0]), .init(crop: .zone, languages: families[1])]),
+                ("every family scores 0.5, body-backed fallback accepts it after checking all families",
+                 { _, _ in [Scripted.title(title, 0.5)] },
+                 families.map { .init(crop: .zone, languages: $0) }),
             ]
         } else {
             scripts = [
-                ("the panel crop reads it",
+                ("the title zone reads it at 1.0",
                  { _, languages in [Scripted.title(title, languages == families[0] ? 1 : 0.5)] },
-                 [.init(crop: .panel, languages: families[0])]),
-                ("the panel crop at 0.5, the title zone reads it (a field session's hack 1 on a Mac)",
-                 { crop, _ in [Scripted.title(title, crop == .zone ? 1 : 0.5)] },
-                 [.init(crop: .panel, languages: families[0]), .init(crop: .zone, languages: families[0])]),
+                 [.init(crop: .zone, languages: families[0])]),
+                ("the title zone scores 0.5, body-backed fallback accepts it",
+                 { _, _ in [Scripted.title(title, 0.5)] },
+                 [.init(crop: .zone, languages: families[0])]),
             ]
         }
         for (label, script, passes) in scripts {
@@ -153,19 +157,12 @@ struct GearTitlePassScaleTests {
             #expect(!reading.untitledPanel, "\(label)")
             let titlePasses = reading.titlePasses
             #expect(!titlePasses.isEmpty, "the title pass read it: \(label)")
-            if retries {
-                #expect(Set(titlePasses.map(\.languages)).count == titlePasses.count
-                        && titlePasses.allSatisfy { $0.crop == .panel },
-                        "no fallback with retries: \(label): \(titlePasses)")
-            } else {
-                #expect(titlePasses.count <= 2 && Set(titlePasses.map(\.languages)).count == 1,
-                        "one family: \(label): \(titlePasses)")
-            }
+            #expect(titlePasses.allSatisfy { $0.crop == .zone }, "title-zone crop: \(label): \(titlePasses)")
             #expect(titlePasses == passes, "\(label): \(titlePasses)")
         }
     }
 
-    @Test("A painted-out title gets the fallback only without retries: two passes in one family; with retries one per family")
+    @Test("A painted-out title takes one title-zone pass without retries and one per family with retries")
     func fallbackOnlyConstrained() async throws {
         let frame = Frame(image: try replacingTitle(in: fixture("Gear/four-base"), with: ""))
         let bounds = try #require(try GearDropScreenReader().bounds(in: frame.image))
@@ -181,10 +178,109 @@ struct GearTitlePassScaleTests {
             if retries {
                 #expect(families == GearDropScreenReader.titleFamilies, "\(Self.describe(reading.passes))")
             } else {
-                #expect(families == [GearDropScreenReader.titleFamilies[0], GearDropScreenReader.titleFamilies[0]],
-                        "\(Self.describe(reading.passes))")
+                #expect(families == [GearDropScreenReader.titleFamilies[0]], "\(Self.describe(reading.passes))")
             }
         }
+    }
+
+    // MARK: - CJK portal title at 0.5: logged values & drawn synthetic panels
+
+    @Test("Logged values (en empty, zh/ja 0.5, ko 0.3 with drop body) read as a portal panel; reserved titles veto")
+    func loggedReportValues() throws {
+        // Logged bounds and pass confidences from a field report;
+        // invented title only.
+        let bounds = GearDropPanelBounds(top: 0.314735, bottom: 0.482117)
+        let syntheticTitle = "测试牌坊"
+        let titleLine = { (text: String, confidence: Double) in
+            ResultTextLine(text: text, confidence: confidence, x: 0.41, y: 0.332, width: 0.18, height: 0.020)
+        }
+        let body: [ResultTextLine] = [
+            ResultTextLine(text: "ITO EN (-) applied.", confidence: 1, x: 0.34, y: 0.368, width: 0.32, height: 0.022),
+            ResultTextLine(text: "L8 x1 Ultra Strike", confidence: 1, x: 0.13, y: 0.408, width: 0.33, height: 0.018),
+            ResultTextLine(text: "L8 x2 XMP Burster", confidence: 1, x: 0.52, y: 0.408, width: 0.38, height: 0.018),
+            ResultTextLine(text: "L8 x1 Resonator", confidence: 1, x: 0.13, y: 0.445, width: 0.35, height: 0.015),
+        ]
+        let passes: [[ResultTextLine]] = [
+            [],                                 // Pass 1: en-US+zh-Hans (0 title lines)
+            [titleLine(syntheticTitle, 0.5)],   // Pass 2: zh-Hant+zh-Hans+en-US (0.5)
+            [titleLine(syntheticTitle, 0.5)],   // Pass 3: ja-JP+en-US (0.5)
+            [titleLine(syntheticTitle, 0.3)],   // Pass 4: ko-KR+en-US (0.3)
+        ]
+        let chosen = try #require(GearDropScreenReader.unconfidentTitleFallback(in: passes, text: GameText(.english)))
+        #expect(chosen.confidence == 0.5)
+        let parsed = GearDropTextParser(language: .english).read(lines: [chosen] + body, bounds: bounds, at: 150993.982)
+        #expect(parsed.stage == .portal)
+        #expect(parsed.effects == ["ITO EN (-)"])
+        #expect(parsed.entries.count == 3 && parsed.unreadableRows == 0)
+        #expect(!GearDropScreenReader.needsOtherLanguages(parsed), "no 4-language sweep once portal rows are complete")
+
+        // Reserved titles in any pass veto the fallback, even at 0.3 or 0.5.
+        for reserved in ["Bonus items:", "Bonvs items:", "Bounty Claimed", "Bounty Clalmed",
+                         "奖励物品:", "獎勵物品:", "ボーナスアイテム:", "보너스 아이템:",
+                         "已申领小目标", "已申領小目標", "依頼完了", "현상금 완료",
+                         "Portal running hot. Cooldown in 12s"] {
+            let vetoed: [[ResultTextLine]] = [[], [titleLine("FO些", 0.3)], [titleLine(reserved, 0.5)]]
+            #expect(GearDropScreenReader.unconfidentTitleFallback(in: vetoed, text: GameText(.english)) == nil,
+                    "reserved title must veto: \(reserved)")
+        }
+        // Without a drop body, the 0.5 title still stays unknown (0.7 floor intact).
+        let noBody = GearDropTextParser(language: .english).read(lines: [chosen], bounds: bounds, at: 1)
+        #expect(noBody.stage == .unknown && noBody.entries.isEmpty)
+    }
+
+    @Test("Synthetic drawn panels with CJK-only titles that Vision scores at 0.5 read as portal panels without a language sweep",
+          arguments: ["测试牌坊", "虚拟雕塑", "实验钟楼"])
+    func syntheticHalfConfidenceCjkTitle(_ title: String) async throws {
+        // Vision scores these drawn synthetic CJK-only titles <= 0.5 on both
+        // panel and title-zone crops across all families (the exact failure
+        // mode). Automatic English must read the portal panel
+        // without sweeping all four other game languages (<= 4 passes vs 12).
+        let base = try fixture("Gear/four-base")
+        let frame = Frame(image: try replacingTitle(in: base, with: title))
+        let bounds = try #require(try GearDropScreenReader().bounds(in: frame.image))
+        let autoEnglish = GameLanguageMemory(language: .english, isAutomatic: true)
+        let reading = try await offPool {
+            try GearDropScreenReader.reading(frame.image, bounds: bounds, sourceTime: 1,
+                titleMemory: GearTitleLanguageMemory(), languages: autoEnglish, retries: true,
+                rereadsUnreadableRows: true, lean: true)
+        }
+        #expect(reading.evidence.stage == .portal, "\(title): \(Self.describe(reading.passes))")
+        #expect(reading.evidence.entries.count == 2 && reading.evidence.entries.reduce(0) { $0 + $1.quantity } == 3,
+                "\(title): \(Self.items(reading.evidence))")
+        #expect(reading.evidence.unreadableRows == 0 && !reading.untitledPanel)
+        #expect(reading.passes.count <= 4, "no other-language sweep: \(Self.describe(reading.passes))")
+    }
+
+    @Test("A drawn localized Bonus or Bounty title never becomes a portal panel under the fallback",
+          arguments: ["獎勵物品:", "奖励物品:", "ボーナスアイテム:", "보너스 아이템:",
+                      "Bounty Claimed", "已申领小目标", "依頼完了", "현상금 완료"])
+    func drawnReservedTitlesRejected(_ title: String) async throws {
+        let frame = Frame(image: try replacingTitle(in: fixture("Gear/four-base"), with: title))
+        let bounds = try #require(try GearDropScreenReader().bounds(in: frame.image))
+        let reading = try await offPool {
+            try GearDropScreenReader.reading(frame.image, bounds: bounds, sourceTime: 1,
+                titleMemory: GearTitleLanguageMemory(), languages: Self.english(), retries: true,
+                rereadsUnreadableRows: true, lean: true)
+        }
+        #expect(reading.evidence.stage != .portal && reading.evidence.stage != .bonus,
+                "\(title) -> \(reading.evidence.stage): \(Self.describe(reading.passes))")
+        #expect(reading.evidence.entries.isEmpty)
+    }
+
+    @Test("A painted-out blank title in automatic mode deduplicates title passes across the language sweep")
+    func blankTitleAutoModeDeduplicatesPasses() async throws {
+        let frame = Frame(image: try replacingTitle(in: fixture("Gear/four-base"), with: ""))
+        let bounds = try #require(try GearDropScreenReader().bounds(in: frame.image))
+        let reading = try await offPool {
+            try GearDropScreenReader.reading(frame.image, bounds: bounds, sourceTime: 1,
+                titleMemory: GearTitleLanguageMemory(),
+                languages: GameLanguageMemory(language: .english, isAutomatic: true), retries: true,
+                rereadsUnreadableRows: true, lean: true)
+        }
+        #expect(reading.evidence.stage == .unknown && reading.evidence.entries.isEmpty && reading.untitledPanel)
+        // 1 en panel + 3 CJK title passes + 4 other-language panel passes + at
+        // most 1 en-US title pass = 9 max (was 24 without per-frame title caching).
+        #expect(reading.passes.count <= 9, "\(Self.describe(reading.passes))")
     }
 
     // MARK: - (c) Recorded panels read as their own tests expect, retries on and off

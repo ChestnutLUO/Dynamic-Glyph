@@ -38,7 +38,7 @@ struct GearDropDisplayTests {
         #expect(display.display?.state == .reading)
         display.finished(queue.close(group()))
         for time in [4.0, 4.05, 4.4, 5, 7.9] {
-            display.update(waiting: queue.waiting, reading: true, associationUncertain: false, at: time)
+            display.update(waiting: queue.waiting, reading: false, associationUncertain: false, at: time)
             #expect(display.display?.state == .read && display.display?.itemCount == 4)
         }
         display.update(waiting: queue.waiting, reading: false, associationUncertain: false, at: 8)
@@ -48,6 +48,28 @@ struct GearDropDisplayTests {
         #expect(display.display?.state == .notRead)
         display.update(waiting: [], reading: false, associationUncertain: false, at: 13)
         #expect(display.display == nil)
+    }
+
+    @Test("The next drop's reading shows at once over the last drop's count, which returns if the reading stops early")
+    func readingBeforeCount() {
+        var queue = GearDropObservationSession()
+        var display = GearDropDisplayTracker()
+        queue.enqueue(hackID: 1, at: 0); queue.enqueue(hackID: 2, at: 1)
+        display.update(waiting: queue.waiting, reading: true, associationUncertain: false, at: 2)
+        display.finished(queue.close(group()))
+        display.update(waiting: queue.waiting, reading: false, associationUncertain: false, at: 4)
+        #expect(display.display?.state == .read && display.display?.hackID == 1)
+        // The second drop's panel opens 1.96 s after the first closed, as in
+        // a field session.
+        display.update(waiting: queue.waiting, reading: true, associationUncertain: false, at: 5.96)
+        #expect(display.display?.state == .reading && display.display?.hackID == 2)
+        #expect(display.display?.waitingCount == 1)
+        display.update(waiting: queue.waiting, reading: false, associationUncertain: false, at: 6.5)
+        #expect(display.display?.state == .read && display.display?.hackID == 1)
+        display.update(waiting: queue.waiting, reading: true, associationUncertain: true, at: 7)
+        #expect(display.display?.state == .reading && display.display?.hackID == nil)
+        display.update(waiting: [], reading: true, associationUncertain: false, at: 7.5)
+        #expect(display.display?.state == .reading && display.display?.waitingCount == 0)
     }
 
     @Test("Partial and unattached groups never become a complete reading")

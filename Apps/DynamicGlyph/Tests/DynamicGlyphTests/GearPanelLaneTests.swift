@@ -60,7 +60,7 @@ struct GearPanelLaneTests {
         return reads
     }
 
-    @Test("Constrained, a found panel is read every 0.2 s; after it leaves the next one starts at 0.4 s")
+    @Test("Constrained, a found panel is read again after 0.1 s, then every 0.2 s; after it leaves the next one starts at 0.4 s")
     func constrainedPanelPace() async throws {
         // A portal panel 0–0.6 s, its Bonus panel 0.6–1.2 s, nothing, then a
         // panel no read finds a title on, 1.6–3 s.
@@ -68,7 +68,9 @@ struct GearPanelLaneTests {
             time < 0.6 - 1e-9 ? .portal : time < 1.2 - 1e-9 ? .bonus : time >= 1.6 - 1e-9 ? .unknown : nil
         }, until: 3)
         let onPanels = reads.filter { $0 < 1.2 - 1e-9 }
-        #expect(onPanels.map { ($0 * 10).rounded() } == [0, 2, 4, 6, 8, 10], "\(reads)")
+        // The Bonus panel has the portal panel's bounds here, so the lane
+        // does not see a new panel and gives it no early read of its own.
+        #expect(onPanels.map { ($0 * 10).rounded() } == [0, 1, 3, 5, 7, 9, 11], "\(reads)")
         let unfound = reads.filter { $0 >= 1.6 - 1e-9 }
         #expect(unfound.count >= 2)
         #expect(zip(unfound.dropFirst(), unfound).allSatisfy { $0 - $1 >= 0.4 - 0.002 }, "\(unfound)")
@@ -76,17 +78,17 @@ struct GearPanelLaneTests {
 
     @Test("Constrained, a panel whose rows are confirmed goes back to a read every 0.4 s")
     func settledPanel() async throws {
-        // Confirmed after the reads at 0 and 0.2 s, as the tracker reports it
+        // Confirmed after the reads at 0 and 0.1 s, as the tracker reports it
         // once the second read is in.
         let reads = try await run(constrained: true, panel: { $0 < 2 - 1e-9 ? .portal : nil },
-                                  settled: { $0 >= 0.3 - 1e-9 }, until: 2)
-        #expect(reads.map { ($0 * 10).rounded() } == [0, 2, 6, 10, 14, 18], "\(reads)")
+                                  settled: { $0 >= 0.2 - 1e-9 }, until: 2)
+        #expect(reads.map { ($0 * 10).rounded() } == [0, 1, 5, 9, 13, 17], "\(reads)")
     }
 
-    @Test("Unconstrained, panel reads stay every 0.2 s")
+    @Test("Unconstrained, a panel is read again after 0.1 s, then every 0.2 s")
     func normalPace() async throws {
         let reads = try await run(constrained: false, panel: { $0 < 1.2 - 1e-9 ? .portal : nil }, until: 1.5)
-        #expect(reads.map { ($0 * 10).rounded() } == [0, 2, 4, 6, 8, 10], "\(reads)")
+        #expect(reads.map { ($0 * 10).rounded() } == [0, 1, 3, 5, 7, 9, 11], "\(reads)")
     }
 
     // MARK: - Through the capture output, with a recorded panel

@@ -304,21 +304,23 @@ private final class SchedulePair {
     @discardableResult
     func take(at time: Double, panelCandidate: Bool, resultEligible: Bool, minimumInterval: Double = 0.1,
               gearCandidate: Bool = false, headerPriority: Bool = false, portalCandidate: Bool = false,
-              commandCandidate: Bool = false, readsHeader: Bool = true, headerInterval: Double? = nil,
-              gearInterval: Double = 0.2, gearPanelPace: GameTextSchedule.Pace? = nil,
+              commandCandidate: Bool = false, countdownCandidate: Bool = false, readsHeader: Bool = true,
+              headerInterval: Double? = nil, gearInterval: Double = 0.2, gearPanelPace: GameTextSchedule.Pace? = nil,
               admits: Bool = true) -> GameTextSchedule.Request? {
         var swiftAsked = 0, cxxAsked = 0
         let expected = swift.take(at: time, panelCandidate: panelCandidate, resultEligible: resultEligible,
                                   minimumInterval: minimumInterval, gearCandidate: gearCandidate,
                                   headerPriority: headerPriority, portalCandidate: portalCandidate,
-                                  commandCandidate: commandCandidate, readsHeader: readsHeader,
+                                  commandCandidate: commandCandidate, countdownCandidate: countdownCandidate,
+                                  readsHeader: readsHeader,
                                   headerInterval: headerInterval, gearInterval: gearInterval,
                                   gearPanelPace: gearPanelPace,
                                   admitsHeader: { swiftAsked += 1; return admits })
         let actual = cxx.take(at: time, panelCandidate: panelCandidate, resultEligible: resultEligible,
                               minimumInterval: minimumInterval, gearCandidate: gearCandidate,
                               headerPriority: headerPriority, portalCandidate: portalCandidate,
-                              commandCandidate: commandCandidate, readsHeader: readsHeader,
+                              commandCandidate: commandCandidate, countdownCandidate: countdownCandidate,
+                              readsHeader: readsHeader,
                               headerInterval: headerInterval, gearInterval: gearInterval,
                               gearPanelPace: gearPanelPace,
                               admitsHeader: { cxxAsked += 1; return admits })
@@ -461,6 +463,81 @@ struct CxxPaceScheduleTests {
         }
         #expect(pair.steps == 5_000)
         #expect(pair.requests > 500, "\(pair.requests) requests")
+    }
+}
+
+// MARK: - Countdown reads
+
+@Suite("C++ pace: countdown reads on the text lane")
+struct CxxPaceCountdownScheduleTests {
+    @Test("A countdown read waits for result, gear, portal and command reads, goes before the header, never asks admission")
+    func priority() throws {
+        for (mode, expected) in [(GameTextSchedule.Mode.result, GameTextSchedule.Mode.result), (.gear, .gear),
+                                 (.portal, .portal), (.command, .command), (.header, .countdown)] {
+            let pair = SchedulePair()
+            let request = try #require(pair.take(
+                at: 0, panelCandidate: mode == .result, resultEligible: true, gearCandidate: mode == .gear,
+                portalCandidate: mode == .portal, commandCandidate: mode == .command, countdownCandidate: true,
+                readsHeader: mode == .header, admits: false))
+            #expect(request.mode == expected)
+        }
+        // The input's header goes first.
+        let input = SchedulePair()
+        let inputHeader = input.take(at: 0, panelCandidate: false, resultEligible: false, headerPriority: true,
+                                     countdownCandidate: true)
+        #expect(inputHeader?.mode == .header)
+        // Without a header to read, a countdown alone takes the idle lane, at the lane's spacing.
+        let idle = SchedulePair()
+        let first = try #require(idle.take(at: 0, panelCandidate: false, resultEligible: false, countdownCandidate: true,
+                                           readsHeader: false))
+        #expect(idle.take(at: 0.05, panelCandidate: false, resultEligible: false, countdownCandidate: true,
+                          readsHeader: false) == nil, "one read in flight")
+        idle.finish(first)
+        #expect(idle.take(at: 0.05, panelCandidate: false, resultEligible: false, countdownCandidate: true,
+                          readsHeader: false) == nil, "spacing")
+        #expect(idle.take(at: 0.1, panelCandidate: false, resultEligible: false, countdownCandidate: true,
+                          readsHeader: false)?.mode == .countdown)
+        // Not a header: it goes before a due header and leaves the header cadence alone.
+        let cadence = SchedulePair()
+        let countdown = try #require(cadence.take(at: 0, panelCandidate: false, resultEligible: false,
+                                                  countdownCandidate: true, readsHeader: true, headerInterval: 1))
+        #expect(countdown.mode == .countdown)
+        cadence.finish(countdown)
+        let header = try #require(cadence.take(at: 0.2, panelCandidate: false, resultEligible: false,
+                                               readsHeader: true, headerInterval: 1))
+        #expect(header.mode == .header, "still due: a countdown read is no header read")
+        cadence.finish(header)
+        #expect(cadence.take(at: 0.5, panelCandidate: false, resultEligible: false, readsHeader: true,
+                             headerInterval: 1) == nil, "the header still waits a second after its last read")
+    }
+
+    @Test("Seeded random walks with countdown candidates agree", arguments: [UInt64(31), 32, 33, 34])
+    func randomWalks(seed: UInt64) {
+        var random = PaceRandom(seed: seed)
+        let pair = SchedulePair()
+        var clock = 0.0
+        var countdowns = 0
+        for _ in 0..<5_000 {
+            switch random.below(100) {
+            case 0..<75:
+                let time = paceTime(&random, clock: &clock)
+                let request = pair.take(
+                    at: time, panelCandidate: random.chance(20), resultEligible: random.chance(40),
+                    minimumInterval: random.chance(70) ? 0.1 : random.pick([0.2, 0.05, random.double(0...0.5)]),
+                    gearCandidate: random.chance(15), headerPriority: random.chance(10),
+                    portalCandidate: random.chance(10), commandCandidate: random.chance(8),
+                    countdownCandidate: random.chance(40), readsHeader: random.chance(70),
+                    headerInterval: random.chance(50) ? nil : random.pick([0.5, 1.0, random.double(0...2)]),
+                    gearInterval: random.pick([0.2, 0.4]), gearPanelPace: random.chance(50) ? nil : NewPanelLane.pace,
+                    admits: random.chance(80))
+                if request?.mode == .countdown { countdowns += 1 }
+            case 75..<95 where pair.swift.inFlight != nil:
+                pair.finish(pair.swift.inFlight!, panelPresent: random.chance(50), untitledPanel: random.chance(20))
+            default:
+                pair.finish(.make(id: random.below(5_000), mode: .countdown, sourceTime: clock))
+            }
+        }
+        #expect(countdowns > 100, "\(countdowns) countdown reads")
     }
 }
 
@@ -879,6 +956,15 @@ struct CxxPaceGameTextTests {
         if swift.effect(text) != cxx.effect(text) { found.append("effect") }
         if swift.item(named: text) != cxx.item(named: text, clipped: false) { found.append("item") }
         if swift.item(named: text, clipped: true) != cxx.item(named: text, clipped: true) { found.append("clipped") }
+        let expectedCooldown = swift.cooldown(text), actualCooldown = cxx.cooldown(text)
+        if expectedCooldown?.seconds != actualCooldown?.seconds || expectedCooldown?.language != actualCooldown?.language {
+            found.append("cooldown")
+        }
+        let expectedBurnout = swift.burnout(text), actualBurnout = cxx.burnout(text)
+        if expectedBurnout?.seconds != actualBurnout?.seconds || expectedBurnout?.language != actualBurnout?.language {
+            found.append("burnout")
+        }
+        if swift.droneTimerSeconds(text) != cxx.droneTimerSeconds(text) { found.append("droneTimer") }
         return found.map { "\(swift.language.rawValue) \($0): \(text) [\(CxxTextTests.hex(text))]" }
     }
 
@@ -892,6 +978,18 @@ struct CxxPaceGameTextTests {
         }
     }
 
+    @Test("Cooldown and burnout messages, their misreads and drone timers give the same matches in every language")
+    func countdownStrings() {
+        for language in GameLanguage.allCases {
+            let swift = GameText(language), cxx = CxxGameText(language)
+            var found: [String] = []
+            for text in CountdownTextTests.strings { found += Self.mismatches(swift, cxx, text) }
+            #expect(found.isEmpty, "\(found.count): \(found.prefix(20))")
+            #expect(CountdownTextTests.strings.contains { cxx.cooldown($0) != nil }, "the C++ arm reads messages")
+            #expect(CountdownTextTests.strings.contains { cxx.burnout($0) != nil }, "the C++ arm reads burnouts")
+        }
+    }
+
     /// The names a language's panels show, as the packs and the oracle tests
     /// give them, to mutate.
     static func names(_ language: GameLanguage) -> [String] {
@@ -900,8 +998,17 @@ struct CxxPaceGameTextTests {
             names += table.items.keys.sorted() + table.leadingWords.keys.sorted() + table.notices.keys.sorted()
             names += [table.bonusTitle, table.bountyTitle, table.droneFooter, table.hackingLabel, table.speedLabel]
             names += table.messageFragments
+            for seconds in [1, 42, 118, 999] {
+                names.append(CountdownTextTests.messages.first { $0.2 == table.code }.map {
+                    $0.1.replacingOccurrences(of: "#", with: "\(seconds)")
+                } ?? "")
+            }
             names += table.effectSuffixes.map { "ITO EN Transmuter (+) \($0)" }
             names += table.effectPrefixes.map { "\($0) ITO EN (-)" }
+        }
+        names += ["59:58", "0:42", "0:00", "60:00", "60:01", "1:05", " 9:59 "]
+        for (_, message, code) in CountdownTextTests.burnoutMessages where code == language.rawValue || code == "en" {
+            names += ["03:29:05", "3:29:05", "23:59:59"].map { message.replacingOccurrences(of: "#", with: $0) }
         }
         names += ["XMP 能量炮", "动能储存胶囊", "XMPバースター", "Aegis シールド", "ポータル シールド", "ウルトラ ストライク",
                   "能量塔鑰匙", "포탈 쉴드", "이지스 실드", "SoftBank ウルトラリンク", "ジャービス ウイルス", "키네틱 캡슐",

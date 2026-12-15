@@ -192,6 +192,24 @@ extension HackGearAttachment {
     var panelPictures: [HackGearPicture] { HackGearPicture.onePerPanel(pictures ?? []) }
 }
 
+/// A hack's portal level that follows its gear (`lazyPortalLevel`): the
+/// gear went without it while the level was still read from the hack's
+/// pictures. Never saved itself; it changes the gear it names.
+struct HackGearLevelUpdate: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        /// The gear goes now, its level to follow.
+        case awaited
+        /// The level, by the estimate's usual rules; nil when none came of
+        /// the reads, as when a read fails without the cut.
+        case read(PortalLevelEstimate?)
+    }
+    let captureSessionID: UInt64
+    let hackID: Int
+    let state: State
+    /// Matches `HackGearAttachment.runKey`.
+    var runKey: String { "\(captureSessionID)/\(hackID)" }
+}
+
 /// A panel picture in a session's log folder. Deleting that session's logs
 /// deletes the picture; the reading stays.
 struct HackGearPicture: Codable, Equatable, Sendable {
@@ -240,6 +258,9 @@ struct HackResultRecord: Identifiable, Equatable {
     var gear: HackGearAttachment? = nil
     /// Gear was saved for this hack in a format this build can't read.
     var gearUnreadable = false
+    /// Its gear came, its portal level is still being read
+    /// (`HackGearLevelUpdate`). Known in this run only, never saved.
+    var portalLevelAwaited = false
 
     /// A hack still being read can't be deleted. A saved record is closed,
     /// even one in a format this build can't read.
@@ -250,9 +271,47 @@ struct HackResultRecord: Identifiable, Equatable {
 /// caller decides what the player is told.
 @MainActor
 final class HackResultStore {
-    struct Retention {
-        var maximumCount = 1_000
-        var maximumAge: TimeInterval = 90 * 24 * 60 * 60
+    /// What is kept: nil leaves that limit off, as the player may choose.
+    struct Retention: Equatable, Sendable {
+        static let standardCount = 1_000
+        static let standardAge: TimeInterval = 90 * 24 * 60 * 60
+
+        var maximumCount: Int?
+        var maximumAge: TimeInterval?
+
+        init(maximumCount: Int? = Retention.standardCount, maximumAge: TimeInterval? = Retention.standardAge) {
+            self.maximumCount = maximumCount
+            self.maximumAge = maximumAge
+        }
+
+        /// The player's choice of the standard limits.
+        init(limitsAge: Bool, limitsCount: Bool) {
+            self.init(maximumCount: limitsCount ? Self.standardCount : nil,
+                      maximumAge: limitsAge ? Self.standardAge : nil)
+        }
+
+        /// Whether a record from `date` is past the age limit at `now`.
+        func isTooOld(_ date: Date, now: Date) -> Bool {
+            maximumAge.map { date < now.addingTimeInterval(-$0) } ?? false
+        }
+
+        /// Whether `count` records already fill the count limit.
+        func isFull(_ count: Int) -> Bool {
+            maximumCount.map { count >= $0 } ?? false
+        }
+    }
+
+    /// The newest hack and drop a prune removed by age or count, nil for a
+    /// collection it never trimmed. Copies and orphaned gear don't count.
+    struct Trim: Equatable, Sendable {
+        var hacks: Date?
+        var drops: Date?
+
+        /// The later of each date, as trims add up.
+        func merged(with other: Trim) -> Trim {
+            Trim(hacks: [hacks, other.hacks].compactMap { $0 }.max(),
+                 drops: [drops, other.drops].compactMap { $0 }.max())
+        }
     }
 
     static let summaryVersion = 1
@@ -262,7 +321,10 @@ final class HackResultStore {
     /// app's iCloud entitlement.
     static let cloudContainer = "iCloud.org.szres.DynamicGlyph"
 
-    let retention: Retention
+    /// Applies from the next prune; whoever changes it prunes.
+    var retention: Retention
+    /// Told what a prune removed by age or count, when it removed any.
+    var onTrim: ((Trim) -> Void)?
     private let context: ModelContext
     /// The files this store keeps its hacks in.
     let storeURLs: Set<URL>
@@ -311,7 +373,9 @@ final class HackResultStore {
     }
 
     /// Inserts the hack, or replaces its earlier copy, then applies retention.
-    func save(_ summary: HackResultSummary, key: String, date: Date, now: Date) throws {
+    /// True when that removed any other row, so what was read before is stale.
+    @discardableResult
+    func save(_ summary: HackResultSummary, key: String, date: Date, now: Date) throws -> Bool {
         let data = try JSONEncoder().encode(summary)
         let copies = try context.fetch(FetchDescriptor<SavedHackResult>(predicate: #Predicate { $0.key == key }))
         if let existing = copies.first {
@@ -321,7 +385,7 @@ final class HackResultStore {
         } else {
             context.insert(SavedHackResult(key: key, date: date, summaryVersion: Self.summaryVersion, summary: data))
         }
-        try prune(now: now)
+        return try applyRetention(now: now)
     }
 
     /// Saves gear for a hack whose result is saved. Gear for a hack that has
@@ -343,7 +407,9 @@ final class HackResultStore {
     }
 
     /// Inserts the drop, or replaces its earlier copy, then applies retention.
-    func saveDrop(_ drop: GearDrop, key: String, date: Date, now: Date) throws {
+    /// True when that removed any other row, as `save`.
+    @discardableResult
+    func saveDrop(_ drop: GearDrop, key: String, date: Date, now: Date) throws -> Bool {
         let data = try JSONEncoder().encode(drop)
         let copies = try context.fetch(FetchDescriptor<SavedGearDrop>(predicate: #Predicate { $0.key == key }))
         if let existing = copies.first {
@@ -353,22 +419,62 @@ final class HackResultStore {
         } else {
             context.insert(SavedGearDrop(key: key, date: date, dropVersion: Self.dropVersion, drop: data))
         }
-        try prune(now: now)
+        return try applyRetention(now: now)
+    }
+
+    /// After a write: prunes only when a limit is exceeded, found by counts
+    /// and the oldest dates, so a long history the player keeps doesn't make
+    /// every save read every row. Copies a sync left are then removed by the
+    /// next full prune, at launch or past a limit; until then each is read
+    /// once. True when anything was removed.
+    private func applyRetention(now: Date) throws -> Bool {
+        guard try exceedsLimits(now: now) else {
+            try context.save()
+            return false
+        }
+        return try prune(now: now)
+    }
+
+    private func exceedsLimits(now: Date) throws -> Bool {
+        if let maximum = retention.maximumCount,
+           try context.fetchCount(FetchDescriptor<SavedHackResult>()) > maximum
+            || context.fetchCount(FetchDescriptor<SavedGearDrop>()) > maximum {
+            return true
+        }
+        guard retention.maximumAge != nil else { return false }
+        var hack = FetchDescriptor<SavedHackResult>(sortBy: [SortDescriptor(\.date)])
+        hack.fetchLimit = 1
+        var gear = FetchDescriptor<SavedHackGear>(sortBy: [SortDescriptor(\.date)])
+        gear.fetchLimit = 1
+        var drop = FetchDescriptor<SavedGearDrop>(sortBy: [SortDescriptor(\.date)])
+        drop.fetchLimit = 1
+        let oldest = try [context.fetch(hack).first?.date, context.fetch(gear).first?.date,
+                          context.fetch(drop).first?.date]
+        return oldest.contains { $0.map { retention.isTooOld($0, now: now) } == true }
     }
 
     /// Removes what is older than the age limit, then the oldest beyond the
     /// count limit, whichever removes an entry first, and any second copy of
-    /// a hack. Drops have their own count, so a day of ordinary hacks can't
-    /// push Glyph hacks out. Rows are deleted one by one, never in a batch,
-    /// so that iCloud sync deletes them on the player's other iPhones too.
-    func prune(now: Date) throws {
-        let cutoff = now.addingTimeInterval(-retention.maximumAge)
+    /// a hack. A limit the player turned off removes nothing. Drops have
+    /// their own count, so a day of ordinary hacks can't push Glyph hacks
+    /// out. Rows are deleted one by one, never in a batch, so that iCloud
+    /// sync deletes them on the player's other iPhones too. True when any
+    /// row was removed.
+    @discardableResult
+    func prune(now: Date) throws -> Bool {
+        var trim = Trim()
+        var removedAny = false
         var kept: Set<String> = [], removed: Set<String> = []
         let newestFirst = FetchDescriptor<SavedHackResult>(sortBy: [SortDescriptor(\.date, order: .reverse)])
         for record in try context.fetch(newestFirst) {
-            if record.date < cutoff || kept.contains(record.key) || kept.count >= retention.maximumCount {
+            if kept.contains(record.key) {
                 context.delete(record)
+                removedAny = true
+            } else if retention.isTooOld(record.date, now: now) || retention.isFull(kept.count) {
+                context.delete(record)
+                removedAny = true
                 removed.insert(record.key)
+                trim.hacks = trim.hacks ?? record.date
             } else {
                 kept.insert(record.key)
             }
@@ -378,20 +484,56 @@ final class HackResultStore {
         // it on every iPhone.
         var keptGear: Set<String> = []
         for gear in try context.fetch(FetchDescriptor<SavedHackGear>())
-        where gear.date < cutoff || (removed.contains(gear.key) && !kept.contains(gear.key))
+        where retention.isTooOld(gear.date, now: now) || (removed.contains(gear.key) && !kept.contains(gear.key))
             || !keptGear.insert(gear.key).inserted {
             context.delete(gear)
+            removedAny = true
         }
         var keptDrops: Set<String> = []
         let dropsNewestFirst = FetchDescriptor<SavedGearDrop>(sortBy: [SortDescriptor(\.date, order: .reverse)])
         for drop in try context.fetch(dropsNewestFirst) {
-            if drop.date < cutoff || keptDrops.contains(drop.key) || keptDrops.count >= retention.maximumCount {
+            if keptDrops.contains(drop.key) {
                 context.delete(drop)
+                removedAny = true
+            } else if retention.isTooOld(drop.date, now: now) || retention.isFull(keptDrops.count) {
+                context.delete(drop)
+                removedAny = true
+                trim.drops = trim.drops ?? drop.date
             } else {
                 keptDrops.insert(drop.key)
             }
         }
         try context.save()
+        if trim != Trim() { onTrim?(trim) }
+        return removedAny
+    }
+
+    /// The saved hack under `key`, with its gear, as `records()` reads it;
+    /// nil when none is saved. One row, for a change to one hack.
+    func record(key: String) throws -> HackResultRecord? {
+        var newest = FetchDescriptor<SavedHackResult>(predicate: #Predicate { $0.key == key },
+                                                      sortBy: [SortDescriptor(\.date, order: .reverse)])
+        newest.fetchLimit = 1
+        guard let saved = try context.fetch(newest).first else { return nil }
+        let copies = try context.fetch(FetchDescriptor<SavedHackGear>(predicate: #Predicate { $0.key == key }))
+        let gear = copies.lazy.compactMap { copy in
+            copy.gearVersion == Self.gearVersion ? try? JSONDecoder().decode(HackGearAttachment.self, from: copy.gear) : nil
+        }.first
+        let summary = saved.summaryVersion == Self.summaryVersion
+            ? try? JSONDecoder().decode(HackResultSummary.self, from: saved.summary) : nil
+        return HackResultRecord(id: key, date: saved.date, summary: summary, gear: gear,
+                                gearUnreadable: gear == nil && !copies.isEmpty)
+    }
+
+    /// The saved drop under `key`, as `drops()` reads it; nil when none is.
+    func drop(key: String) throws -> GearDropRecord? {
+        var newest = FetchDescriptor<SavedGearDrop>(predicate: #Predicate { $0.key == key },
+                                                    sortBy: [SortDescriptor(\.date, order: .reverse)])
+        newest.fetchLimit = 1
+        guard let saved = try context.fetch(newest).first else { return nil }
+        let drop = saved.dropVersion == Self.dropVersion
+            ? try? JSONDecoder().decode(GearDrop.self, from: saved.drop) : nil
+        return GearDropRecord(id: key, date: saved.date, drop: drop)
     }
 
     /// Newest first; until the next prune, a copy synced from elsewhere is read once.

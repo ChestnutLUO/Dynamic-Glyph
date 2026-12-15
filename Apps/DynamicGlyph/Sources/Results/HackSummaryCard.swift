@@ -1,90 +1,83 @@
 import SwiftUI
 import GlyphRecognition
 
-/// Every figure for the period: bonuses, each Glyph, and, for testers, gear
-/// totals and how often each screen was read.
-struct HackStatisticsView: View {
-    /// The Statistics page's range, as it shows it.
+/// Gear breakdown for the shown period, opened by tapping `ItemsDroppedCard`.
+struct GearStatisticsView: View {
     let statistics: HackStatistics
-    /// The page's range in full, which Summary follows and can't change.
     let dateLine: String
-    /// Reading accuracy is for testers: shown while logs are saved.
     let showsAccuracy: Bool
-    let keepsResults: Bool
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let period = statistics.chartPeriod
         NavigationStack {
             List {
                 Section {
                     Text(verbatim: dateLine)
                         .font(.headline)
                         .fixedSize(horizontal: false, vertical: true)
-                } footer: {
-                    Text(keepsResults
-                         ? LocalizedStringResource("All covers the results kept on this iPhone, up to 90 days.")
-                         : LocalizedStringResource("Results are not kept, so these cover only hacks since the app opened."))
-                }
-                if BonusOverTimeChart.isShown(for: statistics, period: period) {
-                    Section {
-                        BonusOverTimeChart(statistics: statistics, period: period)
-                            .padding(.vertical, 4)
-                    } header: {
-                        Text("Bonuses and accuracy over time")
-                    } footer: {
-                        Text("Each point is one day's average of final bonuses and the share of its Glyphs the game accepted. Tap a line's name to show or hide it.")
-                    }
                 }
                 if statistics.hasGear {
                     Section {
                         GearTotalsView(statistics: statistics)
                     } header: {
                         Text("Gear")
-                    } footer: {
-                        Text("Items with a recognized name, split by level, or by rarity for mods. L? is a level that wasn't read. Multiplied drops are the ones the game showed with a red quantity, such as on the first hack of the day. A drop is one group of item panels: a Glyph hack's, or one no Glyph hack claimed, so drops may not match the hacks you played. Rows or panels the app never saw aren't counted.")
                     }
                 }
-                if !statistics.lengthRows.isEmpty {
+                if !statistics.keyCommandRows.isEmpty {
                     Section {
-                        if LengthBonusChart.isShown(for: statistics) {
-                            LengthBonusChart(rows: statistics.lengthAverages)
-                                .padding(.vertical, 4)
-                        }
-                        LengthTable(rows: statistics.lengthRows)
-                    } header: {
-                        Text("By hack length")
-                    } footer: {
-                        Text("Higher-level portals give more Glyphs and less time, so compare within a row. Levels come from the gear reading where it read them. Seconds per Glyph is the time from the input screen to submitting, over the Glyphs, for hacks timed since this was added.")
-                    }
-                }
-                if !statistics.keyCommandRows.isEmpty || !statistics.speedCommandRows.isEmpty {
-                    Section {
-                        if !statistics.speedCommandRows.isEmpty {
-                            SpeedCommandTable(rows: statistics.speedCommandRows)
-                        }
-                        if !statistics.keyCommandRows.isEmpty {
-                            KeyCommandTable(rows: statistics.keyCommandRows)
-                        }
+                        KeyCommandTable(rows: statistics.keyCommandRows)
                     } header: {
                         Text("By command")
-                    } footer: {
-                        Text("Commands are read from the game's notices before each hack. None means no notice was seen; uncertain means one may have been missed. Gear per hack counts only hacks whose items were read in full with no multiplied drop, shown as measured of all. Drone hacks can't get keys, so they're kept apart.")
                     }
                 }
-                if !statistics.onlyDrops {
+                if showsAccuracy && statistics.hasGear {
                     Section {
-                        row("Hacks", "\(statistics.hacks)")
-                        row("Average Hacking Bonus", percent(statistics.averageHackingBonus))
-                        row("Best Hacking Bonus", percent(statistics.bestHackingBonus))
-                        row("Average Speed Bonus", percent(statistics.averageSpeedBonus))
-                        row("Seconds per Glyph", statistics.secondsPerGlyph.map(StatisticsFormat.seconds) ?? "—")
-                        row("Glyphs accepted", share(statistics.glyphsAccepted, of: statistics.glyphsJudged))
+                        SummaryValueRow(title: "Gear read in full", value: "\(statistics.gearComplete)")
+                        SummaryValueRow(title: "Gear partly read", value: "\(statistics.gearPartial)")
+                        SummaryValueRow(title: "Gear not read", value: "\(statistics.gearNotRead)")
                     } header: {
-                        Text("Hacks and bonuses")
-                    } footer: {
-                        Text("Bonuses count only final values from the game's result screen.")
+                        Text("Reading accuracy")
                     }
+                }
+            }
+            .navigationTitle("Items dropped")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+}
+
+/// Hack breakdown for the shown period, opened by tapping `HacksCard`:
+/// activity over time, breakdowns by length and command, and one unified
+/// Glyph section instead of repeating the overview card's figures and charts.
+struct HackStatisticsView: View {
+    private enum GlyphSort: String, CaseIterable, Identifiable {
+        case weakest
+        case slowest
+        case all
+        var id: String { rawValue }
+    }
+
+    let statistics: HackStatistics
+    let dateLine: String
+    let showsAccuracy: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var glyphSort: GlyphSort = .weakest
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text(verbatim: dateLine)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let best = statistics.bestHackingBonus {
+                        SummaryValueRow(title: "Best Hacking Bonus", value: "\(best)%")
+                    }
+                    SummaryValueRow(title: "Glyphs accepted",
+                                    value: share(statistics.glyphsAccepted, of: statistics.glyphsJudged))
                 }
                 if statistics.hacks > 0 {
                     Section {
@@ -94,74 +87,36 @@ struct HackStatisticsView: View {
                         Text(statistics.hourly ? LocalizedStringResource("Hacks per hour") : LocalizedStringResource("Hacks per day"))
                     }
                 }
-                if !statistics.weakestGlyphs.isEmpty {
+                if !statistics.lengthRows.isEmpty {
                     Section {
-                        WeakestGlyphsChart(glyphs: statistics.weakestGlyphs)
-                            .padding(.vertical, 4)
+                        LengthTable(rows: statistics.lengthRows)
                     } header: {
-                        Text("Weakest Glyphs")
-                    } footer: {
-                        Text("Accepted by the game, lowest first, and how many were judged. Glyphs judged fewer than \(HackStatistics.minimumAttempts) times are left out.")
+                        Text("By hack length")
                     }
                 }
-                if !statistics.drawTimeGlyphs.isEmpty {
+                if !statistics.speedCommandRows.isEmpty {
                     Section {
-                        DrawTimeChart(glyphs: statistics.drawTimeGlyphs)
-                            .padding(.vertical, 4)
+                        SpeedCommandTable(rows: statistics.speedCommandRows)
                     } header: {
-                        Text("Drawing time")
-                    } footer: {
-                        Text("Median drawing time, slowest first; the bar runs from the fastest attempt to the slowest. Glyphs timed fewer than \(HackStatistics.minimumAttempts) times are left out.")
+                        Text("By command")
                     }
                 }
                 if !statistics.onlyDrops {
-                    Section {
-                        if statistics.glyphs.isEmpty {
-                            Text("No Glyph verdicts read.").foregroundStyle(.secondary)
-                        }
-                        ForEach(statistics.glyphs) { line in
-                            HStack(alignment: .firstTextBaseline) {
-                                // Glyph names stay as the game has them.
-                                Text(verbatim: line.glyph)
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text(verbatim: share(line.accepted, of: line.judged)).monospacedDigit()
-                                    if let seconds = line.medianDrawSeconds {
-                                        Text(drawTime(seconds, timed: line.drawTimes.count))
-                                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                                    }
-                                }
-                            }
-                            .accessibilityElement(children: .combine)
-                        }
-                    } header: {
-                        Text("Glyphs")
-                    } footer: {
-                        Text("Accepted by the game, and the median drawing time of the attempts it judged. Drawing time is estimated from the screen, from first ink to lift. A hack's last Glyph is never timed.")
-                    }
+                    glyphsSection
                 }
-                if showsAccuracy {
+                if showsAccuracy && !statistics.onlyDrops {
                     Section {
-                        if !statistics.onlyDrops {
-                            row("Result screens read in full", "\(statistics.resultsComplete)")
-                            row("Result screens partly read", "\(statistics.resultsPartial)")
-                            row("No result screen seen", "\(statistics.resultsNotSeen)")
-                            row("The app's check agreed with the game", "\(statistics.checkAgreements)")
-                            row("The app's check disagreed", "\(statistics.checkDisagreements)")
-                        }
-                        if statistics.hasGear {
-                            row("Gear read in full", "\(statistics.gearComplete)")
-                            row("Gear partly read", "\(statistics.gearPartial)")
-                            row("Gear not read", "\(statistics.gearNotRead)")
-                        }
+                        SummaryValueRow(title: "Result screens read in full", value: "\(statistics.resultsComplete)")
+                        SummaryValueRow(title: "Result screens partly read", value: "\(statistics.resultsPartial)")
+                        SummaryValueRow(title: "No result screen seen", value: "\(statistics.resultsNotSeen)")
+                        SummaryValueRow(title: "The app's check agreed with the game", value: "\(statistics.checkAgreements)")
+                        SummaryValueRow(title: "The app's check disagreed", value: "\(statistics.checkDisagreements)")
                     } header: {
                         Text("Reading accuracy")
-                    } footer: {
-                        Text("How often each screen was read, and how often the app's check matched the game's verdict where both judged a Glyph.")
                     }
                 }
             }
-            .navigationTitle("Summary")
+            .navigationTitle("Hacks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
@@ -169,16 +124,62 @@ struct HackStatisticsView: View {
         }
     }
 
-    private func row(_ title: LocalizedStringResource, _ value: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text(verbatim: value).foregroundStyle(.secondary).monospacedDigit()
-        }
-        .accessibilityElement(children: .combine)
+    private var availableGlyphModes: [GlyphSort] {
+        var modes: [GlyphSort] = []
+        if !statistics.weakestGlyphs.isEmpty { modes.append(.weakest) }
+        if !statistics.drawTimeGlyphs.isEmpty { modes.append(.slowest) }
+        modes.append(.all)
+        return modes
     }
 
-    private func percent(_ value: Int?) -> String { value.map { "\($0)%" } ?? "—" }
+    private var activeGlyphMode: GlyphSort {
+        availableGlyphModes.contains(glyphSort) ? glyphSort : .all
+    }
+
+    private var glyphsSection: some View {
+        Section {
+            if availableGlyphModes.count > 1 {
+                Picker("Glyph view", selection: $glyphSort) {
+                    if !statistics.weakestGlyphs.isEmpty {
+                        Text("Weakest").tag(GlyphSort.weakest)
+                    }
+                    if !statistics.drawTimeGlyphs.isEmpty {
+                        Text("Drawing time").tag(GlyphSort.slowest)
+                    }
+                    Text("All").tag(GlyphSort.all)
+                }
+                .pickerStyle(.segmented)
+            }
+            switch activeGlyphMode {
+            case .weakest:
+                WeakestGlyphsChart(glyphs: statistics.weakestGlyphs)
+                    .padding(.vertical, 4)
+            case .slowest:
+                DrawTimeChart(glyphs: statistics.drawTimeGlyphs)
+                    .padding(.vertical, 4)
+            case .all:
+                if statistics.glyphs.isEmpty {
+                    Text("No Glyph verdicts read.").foregroundStyle(.secondary)
+                }
+                ForEach(statistics.glyphs) { line in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(verbatim: line.glyph)
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(verbatim: share(line.accepted, of: line.judged)).monospacedDigit()
+                            if let seconds = line.medianDrawSeconds {
+                                Text(drawTime(seconds, timed: line.drawTimes.count))
+                                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        } header: {
+            Text("Glyphs")
+        }
+    }
 
     /// "0.6 s median, 3 timed"
     private func drawTime(_ seconds: Double, timed: Int) -> String {
@@ -193,6 +194,20 @@ struct HackStatisticsView: View {
         guard let percent = HackStatistics.percent(part, of: whole) else { return "—" }
         let count = String(localized: "\(part) of \(whole)", comment: "Statistics: a count out of a total, such as Glyphs accepted out of those judged.")
         return "\(count) · \(percent)%"
+    }
+}
+
+private struct SummaryValueRow: View {
+    let title: LocalizedStringResource
+    let value: String
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(verbatim: value).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

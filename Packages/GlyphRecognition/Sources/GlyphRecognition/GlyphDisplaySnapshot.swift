@@ -138,6 +138,13 @@ public struct GlyphDisplaySnapshot: Sendable, Equatable {
     /// Calibration state in one line, for the diagnostic corner.
     public let calibrationSummary: String
     public let gear: GearDropDisplay?
+    /// No hack on screen: before any hack, and from a hack's end until the
+    /// next hack begins. The live output decides it with `HackEndWatch`,
+    /// from the completion screen or the hack's result panel; the phase
+    /// alone cannot say, since after either the tracker reports
+    /// `interrupted`, as it does for a hack lost from sight. Once over, no
+    /// surface shows the finished hack's Glyphs again.
+    public let hackOver: Bool
 
     public init(captureSessionID: CaptureSessionID, hackID: Int, revision: Int,
                 liveness: CaptureLiveness, state: TrackingState, phaseSource: PhaseSource,
@@ -149,7 +156,9 @@ public struct GlyphDisplaySnapshot: Sendable, Equatable {
                 provisionalGlyph: GlyphID?, provisionalExtensionCount: Int,
                 outlook: SequenceOutlook, calibrationSummary: String,
                 inputChecks: [InputCheckResult] = [], inputCheckRevision: Int = 0,
-                gear: GearDropDisplay? = nil, gearRevision: Int = 0) {
+                gear: GearDropDisplay? = nil, gearRevision: Int = 0, hackOver: Bool? = nil) {
+        // Without a decision, what the phase alone says.
+        self.hackOver = hackOver ?? (state == .inactive || state == .completed)
         self.captureSessionID = captureSessionID
         self.hackID = hackID
         self.revision = revision + inputCheckRevision + gearRevision
@@ -221,6 +230,8 @@ public struct GlyphDisplaySnapshot: Sendable, Equatable {
                               stalenessThreshold: Double = 1.5) -> DisplayStatus {
         if liveness == .stopped { return .stopped }
         if isStale(atUptime: now, threshold: stalenessThreshold) { return .stale }
+        // The finished hack's slots and phase say nothing any more.
+        if hackOver, state == .interrupted || state == .input { return .waiting }
         if slots.contains(where: { $0.status == .inferred }) { return .inferred }
         if indicatorsObstructed { return .obstructed }
         if case .provisionalOnly = acceptance { return .provisional }

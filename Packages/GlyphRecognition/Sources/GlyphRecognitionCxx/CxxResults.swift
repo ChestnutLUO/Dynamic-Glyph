@@ -778,7 +778,7 @@ enum ResultValues {
             outcomes: arena.array(outcomes), outcomeTimes: arena.array(times), outcomeCount: Int32(outcomes.count),
             closedAt: optional(result.closedAt), closeReason: arena.optionalString(result.closeReason),
             inputStartedAt: optional(result.inputStartedAt), inputEndedAt: optional(result.inputEndedAt),
-            inputSeconds: optional(result.inputSeconds))
+            inputSeconds: optional(result.inputSeconds), speedBonusContradiction: result.speedBonusContradiction)
     }
 
     static func frame(_ evidence: FrameEvidence) -> gl_result_frame {
@@ -865,6 +865,7 @@ enum ResultValues {
         result.closeReason = string(hack.closeReason)
         result.inputStartedAt = double(hack.inputStartedAt)
         result.inputEndedAt = double(hack.inputEndedAt)
+        result.speedBonusContradiction = hack.speedBonusContradiction
         return result
     }
 

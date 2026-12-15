@@ -3,9 +3,9 @@ import UIKit
 import GlyphRecognition
 
 /// First-run setup: what the app does, the risk to the player's account,
-/// where it should show what it reads, and the floating window's shape and
-/// sharpness. Every choice is saved as it is made; setup only counts as
-/// finished on its last page.
+/// where it should show what it reads, the floating window's shape and
+/// sharpness, and the two reminders. Every choice is saved as it is made;
+/// setup only counts as finished on its last page.
 ///
 /// Setup never asks for a Glyph list: that is added in Settings. Every line
 /// with a Glyph version and a gear version takes the Glyph one only while
@@ -20,6 +20,8 @@ struct SetupView: View {
     @State private var flow: SetupFlow
     @State private var history: [SetupStep] = [.welcome]
     @State private var canvas: PiPCanvasConfiguration
+    /// The guided setup for long-cooldown reminders, opened from their page.
+    @State private var longCooldownSetup: LongCooldownSetupReason?
 
     private let preferences = AppPreferences()
 
@@ -69,10 +71,21 @@ struct SetupView: View {
         }
         .interactiveDismissDisabled()
         .onChange(of: scenePhase) { _, phase in
-            // Coming back from the Settings app, where Live Activities live.
-            if phase == .active { flow.activitiesEnabled = engine.activity.areActivitiesEnabled }
+            // Coming back from the Settings app, where Live Activities and
+            // the reminders' permissions live.
+            if phase == .active {
+                flow.activitiesEnabled = engine.activity.areActivitiesEnabled
+                Task { await engine.refreshReminderPermissions() }
+            }
         }
         .onChange(of: engine.pipEnabled) { _, enabled in flow.floatingWindowEnabled = enabled }
+        .sheet(item: $longCooldownSetup) { reason in
+            LongCooldownSetupView(engine: engine, turnsOn: reason == .turningOn) { on in
+                // Set up and able to alert: on to the end. Cancelled, or set up
+                // with nothing allowed, the page stays to say so.
+                if on, longCooldownWarning == nil { advance() }
+            }
+        }
     }
 
     private func advance() {
@@ -93,6 +106,8 @@ struct SetupView: View {
         case .dynamicIsland: dynamicIsland
         case .liveActivities: liveActivities
         case .floatingWindow: floatingWindow
+        case .hackReminder: hackReminder
+        case .longCooldownReminders: longCooldownReminders
         case .done: done
         }
     }
@@ -343,6 +358,65 @@ struct SetupView: View {
         }
     }
 
+    /// The short hack cooldown's reminder: the Island opening with a sound,
+    /// or the floating window's last seconds, never a notification.
+    private var hackReminder: some View {
+        // With "Alert on the Dynamic Island" off, as when setup runs again
+        // from Settings, the Island does not open: the page says and shows
+        // what the reminder does without it.
+        let opensIsland = flow.islandShowsSequence && engine.nextHackReminderAlerts
+        return VStack(alignment: .leading, spacing: 20) {
+            header(symbol: "timer", title: "Remind you when you can hack a portal again?",
+                   text: opensIsland
+                   ? LocalizedStringResource("Dynamic Glyph reads the portal's cooldown after each hack. Before it ends, the Dynamic Island opens by itself with a sound.")
+                   : LocalizedStringResource("Dynamic Glyph reads the portal's cooldown after each hack and counts it down in the floating window, whose last seconds turn orange."))
+            HackReminderPreview(usesIsland: opensIsland)
+            Toggle("Next hack reminder", isOn: $engine.nextHackReminderEnabled)
+            Text("You can change this later in Settings.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// Long-cooldown reminders: Off unless the player turns them on here,
+    /// which opens their guided setup.
+    private var longCooldownReminders: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            header(symbol: "alarm", title: "Reminders for long cooldowns",
+                   text: "The drone's cooldown and a burned-out portal's reset last much longer than a hack's cooldown. Dynamic Glyph can remind you by alarm or notification when they end, even after you stop sharing your screen.")
+            if engine.longCooldownRemindersEnabled {
+                Label("Long cooldown reminders are on.", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Button("Change setup") { longCooldownSetup = .changing }
+                    .buttonStyle(.bordered)
+            }
+            if let longCooldownWarning {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(longCooldownWarning).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Open Settings", systemImage: "gear") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            Text("Off unless you turn them on. You can change this later in Settings.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .task { await engine.refreshReminderPermissions() }
+    }
+
+    /// With long-cooldown reminders on, what keeps them from alerting.
+    private var longCooldownWarning: LocalizedStringKey? {
+        guard engine.longCooldownRemindersEnabled else { return nil }
+        return LongCooldownPermissionWarning.text(method: engine.longCooldownMethod,
+                                                  notifications: engine.notificationPermission,
+                                                  alarms: engine.alarmPermission)
+    }
+
     private var done: some View {
         VStack(alignment: .leading, spacing: 20) {
             if assistsGlyphs {
@@ -364,6 +438,10 @@ struct SetupView: View {
                 summary("Floating window", flow.showsFloatingWindow
                         ? Text(verbatim: "\(canvas.pixelWidth) × \(canvas.pixelHeight)")
                         : Text(LocalizedStringResource("Off", comment: "Setup summary: this display will not be used.")))
+                summary("Next hack reminder", Text(engine.nextHackReminderEnabled
+                                                   ? LocalizedStringResource("On") : LocalizedStringResource("Off")))
+                summary("Long cooldown reminders", Text(engine.longCooldownRemindersEnabled
+                                                        ? LocalizedStringResource("On") : LocalizedStringResource("Off")))
                 if assistsGlyphs {
                     // Already localized by the engine.
                     summary("Glyph list", Text(verbatim: engine.tableStatus))
@@ -421,9 +499,20 @@ struct SetupView: View {
                     if flow.showsFloatingWindow, canvas != engine.pip.canvas { engine.pip.applyCanvas(canvas) }
                     advance()
                 }
+            case .hackReminder:
+                primary("Continue") { advance() }
+            case .longCooldownReminders:
+                if engine.longCooldownRemindersEnabled {
+                    primary("Continue") { advance() }
+                } else {
+                    primary("Turn on") { longCooldownSetup = .turningOn }
+                    secondary("Not now") { advance() }
+                }
             case .done:
                 primary("Finish") {
                     preferences.completedSetupVersion = AppPreferences.currentSetupVersion
+                    // Setup offered the same choices as this version's What's New.
+                    preferences.whatsNewLastSeenVersion = AppVersion(ReviewPromptRecord.currentVersion)
                     onFinish()
                 }
             }

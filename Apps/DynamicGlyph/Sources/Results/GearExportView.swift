@@ -56,8 +56,6 @@ struct GearExportView: View {
             LabeledContent("Hack results") { Text(counts.hacks, format: .number) }
             LabeledContent("Drops") { Text(counts.drops, format: .number) }
             LabeledContent("Rows") { Text(counts.rows, format: .number) }
-        } footer: {
-            Text("Only what the app read is here: hacks and drops it didn't see, or read no items from, aren't counted.")
         }
         if counts.partlyRead + counts.notRead + counts.unavailable + counts.unsupported
             + counts.skipped + counts.inProgress > 0 {
@@ -94,16 +92,16 @@ struct GearExportView: View {
             Text(verbatim: file.fileName)
         }
         Section {
+            Link(destination: RatingLinks.dropStatisticsSubmit) {
+                Label("Open \(RatingLinks.dropStatisticsName)", systemImage: "chart.bar.xaxis")
+            }
+        }
+        Section {
             Text(verbatim: file.checksum)
                 .font(.caption.monospaced())
                 .textSelection(.enabled)
         } header: {
             Text("File checksum (SHA-256)")
-        } footer: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Shows that a copy of the file wasn't changed on the way. It doesn't prove what the game showed.")
-                Text("Each record's id is made from SHA-256 of a random code the app created when it saved the record. The same record has the same id in every export, from every iPhone it synced to, so it can be counted once. The id says nothing about you, your iPhone or where you played.")
-            }
         }
     }
 

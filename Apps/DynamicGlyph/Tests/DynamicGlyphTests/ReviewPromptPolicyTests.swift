@@ -253,4 +253,12 @@ struct RatingLinksTests {
     func sourceCode() {
         #expect(RatingLinks.sourceCode.absoluteString == "https://github.com/ChestnutLUO/Dynamic-Glyph")
     }
+
+    @Test("Glyph Drop Stats opens the statistics website over HTTPS")
+    func dropStatistics() {
+        #expect(RatingLinks.dropStatistics.absoluteString == "https://stats.ingress.wiki")
+        #expect(RatingLinks.dropStatistics.scheme == "https")
+        #expect(RatingLinks.dropStatisticsSubmit.absoluteString == "https://stats.ingress.wiki/#submit")
+        #expect(RatingLinks.dropStatisticsSubmit.host() == RatingLinks.dropStatistics.host())
+    }
 }

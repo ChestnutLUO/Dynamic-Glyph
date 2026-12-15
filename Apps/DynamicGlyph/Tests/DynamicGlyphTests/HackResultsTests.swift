@@ -102,6 +102,111 @@ struct HackResultsTests {
         #expect(try store.records().isEmpty)
     }
 
+    @Test("A limit turned off removes nothing, each on its own, and a prune reports the newest it removed")
+    func limitsOff() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let year = 365 * 24 * 60 * 60.0
+        let store = HackResultStore(container: try HackResultStore.makeContainer(inMemory: true),
+                                    retention: .init(limitsAge: false, limitsCount: false))
+        var trims: [HackResultStore.Trim] = []
+        store.onTrim = { trims.append($0) }
+        try store.save(summary(hack: 1, state: .complete, closed: true), key: "old", date: now - year, now: now)
+        try store.saveGear(gear(hack: 1), key: "old", date: now - year)
+        try store.saveDrop(drop(group: 1), key: "oldDrop", date: now - year, now: now)
+        for hack in 2...4 {
+            try store.save(summary(hack: hack, state: .complete, closed: true), key: "k\(hack)",
+                           date: now + Double(hack), now: now)
+        }
+        #expect(try store.records().map(\.id) == ["k4", "k3", "k2", "old"])
+        #expect(try store.records().last?.gear != nil, "its gear stays with it")
+        #expect(try store.drops().map(\.id) == ["oldDrop"])
+        #expect(trims.isEmpty)
+
+        store.retention = .init(maximumCount: 2, maximumAge: nil)
+        try store.prune(now: now)
+        #expect(try store.records().map(\.id) == ["k4", "k3"], "a year old, but only the count applies")
+        #expect(try store.drops().map(\.id) == ["oldDrop"])
+        #expect(trims == [.init(hacks: now + 2, drops: nil)], "the newest removed, k2")
+
+        store.retention = .init(maximumCount: nil, maximumAge: 90 * 24 * 60 * 60)
+        try store.prune(now: now)
+        #expect(try store.records().map(\.id) == ["k4", "k3"])
+        #expect(try store.drops().isEmpty)
+        #expect(trims.last == .init(hacks: nil, drops: now - year))
+        #expect(HackResultStore.Trim(hacks: now, drops: nil).merged(with: .init(hacks: now - 1, drops: now))
+                == .init(hacks: now, drops: now))
+    }
+
+    @Test("The player's limits apply at once and are kept; a limit turned on deletes, and its trim is remembered")
+    func playerLimits() throws {
+        let (preferences, defaults, suite) = try isolatedPreferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(preferences.limitsResultAge && preferences.limitsResultCount, "both on by default")
+        #expect(preferences.resultsTrimmedThrough == .init())
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let old = now - 200 * 24 * 60 * 60
+        let container = try HackResultStore.makeContainer(inMemory: true)
+        let writer = HackResultStore(container: container, retention: .init(limitsAge: false, limitsCount: false))
+        try writer.save(summary(hack: 1, state: .complete, closed: true), key: "old", date: old, now: now)
+        try writer.save(summary(hack: 2, state: .complete, closed: true), key: "new", date: now - 60, now: now)
+
+        preferences.limitsResultAge = false
+        let results = HackResults(preferences: preferences, store: HackResultStore(container: container),
+                                  now: { now })
+        #expect(results.records.map(\.id) == ["new", "old"], "the age limit is off, so launch keeps it")
+        #expect(results.retention == .init(maximumCount: 1_000, maximumAge: nil))
+        #expect(results.wouldRemove(under: .init(limitsAge: true, limitsCount: true)))
+        #expect(!results.wouldRemove(under: .init(limitsAge: false, limitsCount: true)))
+
+        results.setLimits(age: true, count: true)
+        #expect(results.records.map(\.id) == ["new"])
+        #expect(preferences.limitsResultAge)
+        #expect(preferences.resultsTrimmedThrough == .init(hacks: old, drops: nil))
+        #expect(results.keeping == .init(retention: .init(), trimmed: .init(hacks: old, drops: nil)))
+
+        results.setLimits(age: false, count: false)
+        #expect(!preferences.limitsResultAge && !preferences.limitsResultCount)
+        #expect(results.retention == .init(maximumCount: nil, maximumAge: nil))
+        #expect(results.keeping.trimmed.hacks == old, "a past trim is still known with the limits off")
+
+        // A row written behind the model's back shows whether a limit change
+        // read the store again.
+        try writer.save(summary(hack: 3, state: .complete, closed: true), key: "unseen", date: now - 30, now: now)
+        results.setLimits(age: true, count: false)
+        #expect(results.records.map(\.id) == ["new"], "a tightened limit that removed nothing doesn't read again")
+        results.setLimits(age: false, count: false)
+        #expect(results.records.map(\.id) == ["new"], "relaxing a limit doesn't read again")
+        try writer.save(summary(hack: 4, state: .complete, closed: true), key: "older", date: old, now: now)
+        results.setLimits(age: true, count: false)
+        #expect(results.records.map(\.id) == ["unseen", "new"], "a limit that deleted something reads again")
+    }
+
+    @Test("Saving one hack, its gear, level or a drop updates only that record, as a full read would show it")
+    func savesUpdateInPlace() throws {
+        let (preferences, defaults, suite) = try isolatedPreferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try HackResultStore.makeContainer(inMemory: true)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        func fullRead() -> HackResults {
+            HackResults(preferences: preferences, store: HackResultStore(container: container), now: { clock })
+        }
+        for limitsCount in [false, true] {
+            preferences.limitsResultCount = limitsCount
+            let results = fullRead()
+            for hack in 1...3 {
+                clock += 60
+                results.receive(summary(hack: hack, state: .complete, closed: true, session: limitsCount ? 2 : 1))
+                results.receiveGear(gear(hack: hack, session: limitsCount ? 2 : 1))
+                results.receiveDrop(drop(group: hack))
+            }
+            results.receiveGearLevel(update(hack: 2, session: limitsCount ? 2 : 1, .read(level(8))))
+            let reread = fullRead()
+            #expect(results.records == reread.records)
+            #expect(results.drops == reread.drops)
+            #expect(results.records.count == 3 * (limitsCount ? 2 : 1))
+        }
+    }
+
     @Test("Clearing removes saved and finished results but keeps a hack in progress")
     func clear() throws {
         let (preferences, defaults, suite) = try isolatedPreferences()
@@ -241,6 +346,99 @@ struct HackResultsTests {
         results.receiveGear(attachment)
         let relaunched = HackResults(preferences: preferences, store: HackResultStore(container: container))
         #expect(relaunched.records.first?.gear == attachment)
+    }
+
+    /// `GearDropSummary.Panel` as builds before `bonusTitleUnderName` decode
+    /// it: the same fields, with synthesized decoding, which skips a key it
+    /// does not know.
+    private struct PanelBeforeTitleMarker: Decodable, Equatable {
+        let stage: GearDropStage
+        let entries: [GearDropEntry]
+        let partial: Bool
+        let effects: [String]?
+    }
+
+    /// The one panel the game shows when the portal gives no items and the
+    /// Glyph hack earns bonus items, as the tracker saves it.
+    private func groupUnderName(hack: Int?) -> GearDropSummary {
+        let entry = GearDropEntry(column: 0, row: 1, item: "XMP Burster", levelState: .known, level: 6, quantity: 3)
+        return GearDropSummary(groupID: 1, startedAt: 10, closedAt: 14, closeReason: "panelLeft", hackID: hack,
+                               association: hack == nil ? .noWaitingHack : .ordered,
+                               panels: [.init(stage: .bonus, entries: [entry], partial: false, effects: ["ITO EN (-)"],
+                                              bonusTitleUnderName: true)])
+    }
+
+    /// Every panel object in a saved record's JSON.
+    private func panelObjects(_ data: Data) throws -> [[String: Any]] {
+        func collect(_ value: Any) -> [[String: Any]] {
+            if let object = value as? [String: Any] {
+                let own = object["stage"] != nil && object["partial"] != nil ? [object] : []
+                return own + object.values.flatMap(collect)
+            }
+            return (value as? [Any])?.flatMap(collect) ?? []
+        }
+        return collect(try JSONSerialization.jsonObject(with: data))
+    }
+
+    /// A saved record's JSON as builds before the marker wrote it: the same,
+    /// with no `bonusTitleUnderName` in any panel.
+    private func withoutTitleMarker(_ data: Data) throws -> Data {
+        func strip(_ value: Any) -> Any {
+            if var object = value as? [String: Any] {
+                object.removeValue(forKey: "bonusTitleUnderName")
+                return object.mapValues(strip)
+            }
+            return (value as? [Any])?.map(strip) ?? value
+        }
+        return try JSONSerialization.data(withJSONObject: strip(JSONSerialization.jsonObject(with: data)))
+    }
+
+    @Test("A panel under the portal's name survives a relaunch; gear and drops saved before it open without it, and earlier builds can decode new ones")
+    func gearUnderNameSaved() throws {
+        let (preferences, defaults, suite) = try isolatedPreferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try HackResultStore.makeContainer(inMemory: true)
+        let results = HackResults(preferences: preferences, store: HackResultStore(container: container))
+        results.receive(summary(hack: 1, state: .complete, closed: true))
+        let attachment = HackGearAttachment(captureSessionID: 1, hackID: 1, reading: .read(groupUnderName(hack: 1)))
+        results.receiveGear(attachment)
+        let relaunched = HackResults(preferences: preferences, store: HackResultStore(container: container))
+        let saved = try #require(relaunched.records.first?.gear)
+        #expect(saved == attachment)
+        guard case .read(let group) = saved.reading else { Issue.record("not read: \(saved)"); return }
+        #expect(group.panels.map(\.bonusTitleUnderName) == [true] && group.isComplete(asDrop: false))
+
+        // Gear and a drop as a build before the marker saved them: they open,
+        // with the panel an ordinary Bonus panel and the hack's gear partial.
+        let encoded = try JSONEncoder().encode(attachment)
+        let olderGear = try withoutTitleMarker(encoded)
+        let olderPanels = try panelObjects(olderGear)
+        #expect(olderGear != encoded && olderPanels.count == 1)
+        #expect(olderPanels.allSatisfy { $0["bonusTitleUnderName"] == nil })
+        let olderDrop = try withoutTitleMarker(JSONEncoder().encode(GearDrop(captureSessionID: 1,
+                                                                             summary: groupUnderName(hack: nil))))
+        let context = ModelContext(container)
+        context.insert(SavedHackResult(key: "older/1", date: Date(), summaryVersion: 1,
+                                       summary: try JSONEncoder().encode(summary(hack: 1, state: .complete, closed: true))))
+        context.insert(SavedHackGear(key: "older/1", date: Date(), gearVersion: 1, gear: olderGear))
+        context.insert(SavedGearDrop(key: "older/drop-1", date: Date(), dropVersion: 1, drop: olderDrop))
+        try context.save()
+        let store = HackResultStore(container: container)
+        let older = try #require(try store.records().first { $0.id == "older/1" })
+        #expect(!older.gearUnreadable)
+        guard case .read(let olderGroup)? = older.gear?.reading else { Issue.record("not read: \(older)"); return }
+        #expect(olderGroup.panels.map(\.bonusTitleUnderName) == [false] && !olderGroup.isComplete(asDrop: false))
+        #expect(olderGroup.panels.map(\.entries) == group.panels.map(\.entries))
+        let drop = try #require(try store.drops().first { $0.id == "older/drop-1" }?.drop)
+        #expect(drop.summary.panels.map(\.bonusTitleUnderName) == [false] && drop.summary.isComplete(asDrop: true))
+
+        // An earlier build decodes the new record's panels, leaving the marker out.
+        let panels = try panelObjects(encoded)
+        #expect(panels.count == 1 && panels.first?["bonusTitleUnderName"] as? Bool == true)
+        let decoded = try JSONDecoder().decode([PanelBeforeTitleMarker].self,
+                                               from: JSONSerialization.data(withJSONObject: panels))
+        #expect(decoded == [PanelBeforeTitleMarker(stage: .bonus, entries: group.panels[0].entries, partial: false,
+                                                   effects: ["ITO EN (-)"])])
     }
 
     @Test("Gear that arrives before its result closes is saved when the result is")
@@ -400,6 +598,144 @@ struct HackResultsTests {
         results.receiveGear(attachment)
         let relaunched = HackResults(preferences: preferences, store: HackResultStore(container: container))
         #expect(relaunched.records.first?.gear?.portalLevel?.faction == .machina)
+    }
+
+    private func level(_ value: Int, faction: PortalFaction = .resistance) -> PortalLevelEstimate? {
+        let screen = PortalScreenEvidence(sourceTime: 1, resonators: Array(repeating: value, count: 8), unreadSlots: 0,
+                                          badgeHue: nil, faction: faction)
+        return PortalLevelRules.estimate(screen: screen, glyphCount: nil)
+    }
+
+    private func update(hack: Int, session: UInt64 = 1, _ state: HackGearLevelUpdate.State) -> HackGearLevelUpdate {
+        HackGearLevelUpdate(captureSessionID: session, hackID: hack, state: state)
+    }
+
+    @Test("A level that follows its gear is written onto the same saved record: items, flags and date unchanged, no second record")
+    func levelFollowsGear() throws {
+        let (preferences, defaults, suite) = try isolatedPreferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let clock = Clock()
+        let container = try HackResultStore.makeContainer(inMemory: true)
+        let store = HackResultStore(container: container)
+        let results = HackResults(preferences: preferences, store: store, now: { clock.now })
+        results.receive(summary(hack: 1, state: .complete, closed: true))
+        var attachment = gear(hack: 1)
+        attachment.pictures = [HackGearPicture(path: "spikeB-x/gear-1.jpg", stage: .portal)]
+        results.receiveGearLevel(update(hack: 1, .awaited))
+        results.receiveGear(attachment)
+        // Shown and saved at once, without its level.
+        #expect(results.records.first?.gear == attachment)
+        #expect(results.records.first?.portalLevelAwaited == true)
+        #expect(try store.records().first?.gear == attachment)
+        let context = ModelContext(container)
+        let savedDate = try #require(try context.fetch(FetchDescriptor<SavedHackGear>()).first?.date)
+        clock.now = clock.now.addingTimeInterval(20)
+        let read = try #require(level(8))
+        results.receiveGearLevel(update(hack: 1, .read(read)))
+        var patched = attachment
+        patched.portalLevel = read
+        #expect(results.records.count == 1 && results.records.first?.gear == patched)
+        #expect(results.records.first?.portalLevelAwaited == false)
+        let rows = try ModelContext(container).fetch(FetchDescriptor<SavedHackGear>())
+        #expect(rows.count == 1 && rows.first?.date == savedDate, "The same row, which iCloud mirrors as an update")
+        #expect(try ModelContext(container).fetchCount(FetchDescriptor<SavedHackResult>()) == 1)
+        let relaunched = HackResults(preferences: preferences, store: HackResultStore(container: container))
+        #expect(relaunched.records.first?.gear == patched)
+    }
+
+    @Test("A level for a hack deleted or cleared meanwhile brings nothing back, in this capture session or an earlier one")
+    func levelAfterDeletion() throws {
+        let (preferences, defaults, suite) = try isolatedPreferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try HackResultStore.makeContainer(inMemory: true)
+        let store = HackResultStore(container: container)
+        let results = HackResults(preferences: preferences, store: store)
+        for hack in 1...2 {
+            results.receive(summary(hack: hack, state: .complete, closed: true))
+            results.receiveGearLevel(update(hack: hack, .awaited))
+            results.receiveGear(gear(hack: hack))
+        }
+        let first = try #require(results.records.first { $0.summary?.hackID == 1 }?.id)
+        try results.delete(hacks: [first], drops: [])
+        results.receiveGearLevel(update(hack: 1, .read(level(8))))
+        #expect(results.records.map(\.summary?.hackID) == [2])
+        #expect(try store.records().map(\.summary?.hackID) == [2])
+        #expect(try ModelContext(container).fetch(FetchDescriptor<SavedHackGear>()).count == 1)
+        // A later capture session's hack 2, then Clear: the earlier one's level comes.
+        results.receive(summary(hack: 2, state: .complete, closed: true, session: 2))
+        results.clear()
+        results.receiveGearLevel(update(hack: 2, .read(level(6))))
+        results.receiveGearLevel(update(hack: 2, session: 2, .read(level(7))))
+        #expect(results.records.isEmpty)
+        #expect(try store.records().isEmpty)
+        #expect(try ModelContext(container).fetchCount(FetchDescriptor<SavedHackGear>()) == 0)
+    }
+
+    @Test("A level never replaces one the gear has; a read that gave none leaves the gear as it was")
+    func levelKeepsBetterSource() throws {
+        let (preferences, defaults, suite) = try isolatedPreferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HackResultStore(container: try HackResultStore.makeContainer(inMemory: true))
+        let results = HackResults(preferences: preferences, store: store)
+        results.receive(summary(hack: 1, state: .complete, closed: true))
+        var known = gear(hack: 1)
+        known.portalLevel = level(6)
+        results.receiveGear(known)
+        results.receiveGearLevel(update(hack: 1, .read(level(8))))
+        #expect(results.records.first?.gear == known)
+        #expect(try store.records().first?.gear == known)
+        results.receive(summary(hack: 2, state: .complete, closed: true))
+        results.receiveGearLevel(update(hack: 2, .awaited))
+        results.receiveGear(gear(hack: 2))
+        results.receiveGearLevel(update(hack: 2, .read(nil)))
+        let second = try #require(results.records.first { $0.summary?.hackID == 2 })
+        #expect(second.gear == gear(hack: 2) && !second.portalLevelAwaited)
+        #expect(try store.records().first { $0.summary?.hackID == 2 }?.gear == gear(hack: 2))
+    }
+
+    @Test("A level that comes before its gear is written when the gear comes; a late awaited changes nothing")
+    func levelBeforeGear() throws {
+        let (preferences, defaults, suite) = try isolatedPreferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HackResultStore(container: try HackResultStore.makeContainer(inMemory: true))
+        let results = HackResults(preferences: preferences, store: store)
+        results.receive(summary(hack: 1, state: .complete, closed: true))
+        let read = try #require(level(5))
+        results.receiveGearLevel(update(hack: 1, .read(read)))
+        results.receiveGearLevel(update(hack: 1, .awaited))
+        #expect(results.records.first?.gear == nil && results.records.first?.portalLevelAwaited == false)
+        results.receiveGear(gear(hack: 1))
+        var patched = gear(hack: 1)
+        patched.portalLevel = read
+        #expect(results.records.first?.gear == patched)
+        #expect(try store.records().first?.gear == patched)
+    }
+
+    @Test("Exported from the page, a hack waits until its level comes, then carries it")
+    func exportSeesLateLevel() throws {
+        let (preferences, defaults, suite) = try isolatedPreferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let results = HackResults(preferences: preferences,
+                                  store: HackResultStore(container: try HackResultStore.makeContainer(inMemory: true)))
+        results.receive(summary(hack: 1, state: .complete, closed: true))
+        results.receiveGearLevel(update(hack: 1, .awaited))
+        results.receiveGear(gear(hack: 1))
+        func export() -> GearExport.File {
+            GearExport.make(GearExport.Snapshot(records: results.records, drops: [], exporterVersion: nil,
+                                                exporterBuild: nil), options: .init())
+        }
+        #expect(export().counts.hacks == 0 && export().counts.inProgress == 1)
+        results.receiveGearLevel(update(hack: 1, .read(level(8))))
+        let file = export()
+        #expect(file.counts.hacks == 1 && file.counts.inProgress == 0)
+        let text = String(decoding: file.data, as: UTF8.self)
+        // No cell of this record holds a comma or quote, so a plain split reads it.
+        let lines = text.components(separatedBy: "\r\n").map { $0.components(separatedBy: ",") }
+        let header = try #require(lines.first)
+        let row = try #require(lines.dropFirst().first)
+        let column = try #require(header.firstIndex(of: "portal_level_low"))
+        let faction = try #require(header.firstIndex(of: "portal_faction"))
+        #expect(row[column] == "8" && row[faction] == "resistance")
     }
 
     @Test("Checking a reading shows one picture per panel, the middle of those saved")

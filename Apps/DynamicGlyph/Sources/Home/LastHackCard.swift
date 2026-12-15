@@ -15,10 +15,12 @@ struct LastHackCard: View {
                     .frame(width: 32)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Hack results").font(.headline)
-                    subtitle
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let subtitle {
+                        subtitle
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
@@ -51,16 +53,15 @@ struct LastHackCard: View {
         .contentShape(Rectangle())
     }
 
-    @ViewBuilder private var subtitle: some View {
+    private var subtitle: Text? {
         if !results.readsResults {
-            Text("Off. Tap to turn on reading each hack's result.")
+            return Text("Off. Tap to turn on reading each hack's result.")
         } else if let latest = results.latest, let summary = latest.summary {
             // Both parts are already localized: the headline by the
             // recognition package, the time by its formatter.
-            Text(verbatim: "\(summary.headline) · \(latest.date.formatted(date: .omitted, time: .shortened))")
-        } else {
-            Text("After each Glyph hack, its result appears here.")
+            return Text(verbatim: "\(summary.headline) · \(latest.date.formatted(date: .omitted, time: .shortened))")
         }
+        return nil
     }
 
     private func bonus(_ title: LocalizedStringResource, _ value: HackResultSummary.Bonus?) -> some View {

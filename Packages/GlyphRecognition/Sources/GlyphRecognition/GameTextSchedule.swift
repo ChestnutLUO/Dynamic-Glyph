@@ -4,7 +4,7 @@
 /// confirmed panel keeps the lane through a few failed reads: a spark flash or
 /// a low-confidence label must not forfeit the rest of a 2.5-second conclusion.
 public struct GameTextSchedule: Sendable {
-    public enum Mode: String, Sendable { case header, result, gear, portal, command }
+    public enum Mode: String, Sendable { case header, result, gear, portal, command, countdown }
     /// A lane's spacing: between any two reads, and between two gear reads.
     public struct Pace: Sendable, Equatable {
         public var minimumInterval: Double
@@ -31,6 +31,18 @@ public struct GameTextSchedule: Sendable {
     public private(set) var readsGearPanel = false
     /// Panel geometry has been on every frame since the last gear request.
     private var gearGeometryStayed = false
+    /// Gear reads taken on the panel now showing: back to none when the
+    /// geometry leaves or a new panel replaces it.
+    private var gearReadsOfPanel = 0
+    /// How soon a panel's second read may follow the first that found it.
+    /// A row needs two agreeing reads `GearDropTracker.Policy.minimumSpan`
+    /// (0.1 s) apart, and a Bonus panel tapped away lasted 0.2 s, four
+    /// 20-fps frames (gear report): at the usual 0.2 s it got
+    /// one read, all three rows right, and kept none.
+    public static let secondGearReadInterval = 0.1
+    /// The rounding allowance `GearDropTracker` gives its `minimumSpan`: the
+    /// early read is taken exactly when its pair with the first can count.
+    static let secondGearReadSlack = 1e-9
     private var lastPortalSubmission = -Double.infinity
     private var lastHeaderSubmission = -Double.infinity
     /// Consecutive failed reads after which a confirmed panel returns the lane
@@ -136,6 +148,7 @@ public struct GameTextSchedule: Sendable {
         guard moved, gearMisses < 3 else { return nil }
         gearReadBounds = nil
         newGearPanel = true
+        gearReadsOfPanel = 0
         guard let request = inFlight, request.mode == .gear, cancelledGearRequest == nil,
               !gearReadProtected, !previousPanelUnconfirmed else { return nil }
         // Its finding is the old panel's: no pace for the new one.
@@ -152,7 +165,7 @@ public struct GameTextSchedule: Sendable {
     public mutating func take(at time: Double, panelCandidate: Bool, resultEligible: Bool,
                               minimumInterval: Double = 0.1, gearCandidate: Bool = false,
                               headerPriority: Bool = false, portalCandidate: Bool = false, commandCandidate: Bool = false,
-                              readsHeader: Bool = true, headerInterval: Double? = nil,
+                              countdownCandidate: Bool = false, readsHeader: Bool = true, headerInterval: Double? = nil,
                               gearInterval: Double = 0.2, gearPanelPace: Pace? = nil,
                               admitsHeader: () -> Bool = { true }) -> Request? {
         guard time.isFinite else { return nil }
@@ -161,7 +174,7 @@ public struct GameTextSchedule: Sendable {
         }
         // Checked before the lane is free: a panel that leaves while its read
         // runs must not lend that read's finding to the next panel.
-        if !gearCandidate { gearGeometryStayed = false; readsGearPanel = false }
+        if !gearCandidate { gearGeometryStayed = false; readsGearPanel = false; gearReadsOfPanel = 0 }
         guard inFlight == nil else { return nil }
         // Header cadence stays exactly as before. Result observations allow the
         // same 2-ms timestamp jitter used by the Activity scheduler.
@@ -181,14 +194,26 @@ public struct GameTextSchedule: Sendable {
         let firstOfNewPanel = gearCandidate && newGearPanel && !gearBackedOff
         // `gearInterval` is the panel's own cadence (doubled by Low Power Mode);
         // a failing candidate backs off to at least a second.
+        // The second read of a panel the first read found comes sooner.
+        let secondOfPanel = gearCandidate && readsGearPanel && gearReadsOfPanel == 1 && !gearBackedOff
         let gearSpacing = firstOfNewPanel ? 0 : gearBackedOff ? max(1.0, gearInterval)
+            : secondOfPanel ? min(Self.secondGearReadInterval, panelPace?.gearInterval ?? gearInterval)
             : panelPace?.gearInterval ?? gearInterval
+        // The early second read gets the tracker's own allowance, not the
+        // lane's 2 ms: a read 0.0995 s after the first would use up the early
+        // read on a pair the tracker does not count, and a four-frame panel
+        // would lose the read its fourth frame could still give.
         let wantsGear = gearCandidate && !headerPriority && !wantsResult
-            && time - lastGearSubmission >= gearSpacing - 0.002
+            && time - lastGearSubmission >= gearSpacing - (secondOfPanel ? Self.secondGearReadSlack : 0.002)
         // The portal screen lasts a fraction of a second before a hack, so it
         // gets the gear cadence, but never over a panel being read.
         let wantsPortal = portalCandidate && !headerPriority && !wantsResult && !wantsGear
             && time - lastPortalSubmission >= 0.2 - 0.002
+        // A countdown the game states (a portal's cooldown message, the drone
+        // timer) waits for every other read but the header; its caller limits
+        // how many it asks for.
+        let wantsCountdown = countdownCandidate && !headerPriority && !wantsResult && !wantsGear && !wantsPortal
+            && !commandCandidate
         // While a panel shows, the header waits for it. A header read between
         // two gear reads holds the lane for as long as its OCR takes, so on a
         // phone a panel got about one read a second and its rows never found
@@ -205,13 +230,17 @@ public struct GameTextSchedule: Sendable {
         } ?? true
         // Gear-only capture follows no phase: the lane idles between panel reads.
         guard (readsHeader && headerDue && !headerWaitsForGear) || wantsResult || wantsGear || wantsPortal
-                || commandCandidate
+                || commandCandidate || wantsCountdown
         else { return nil }
-        let tolerance = wantsResult ? 0.002 : 0
+        let tolerance = wantsResult ? 0.002 : wantsGear && secondOfPanel ? Self.secondGearReadSlack : 0
         let spacing = !wantsResult && wantsGear
-            ? firstOfNewPanel ? 0 : panelPace?.minimumInterval ?? minimumInterval : minimumInterval
+            ? firstOfNewPanel ? 0
+                : secondOfPanel ? min(Self.secondGearReadInterval, panelPace?.minimumInterval ?? minimumInterval)
+                : panelPace?.minimumInterval ?? minimumInterval
+            : minimumInterval
         guard time < lastSubmission || time - lastSubmission >= spacing - tolerance else { return nil }
-        let mode: Mode = wantsResult ? .result : wantsGear ? .gear : wantsPortal ? .portal : commandCandidate ? .command : .header
+        let mode: Mode = wantsResult ? .result : wantsGear ? .gear : wantsPortal ? .portal
+            : commandCandidate ? .command : wantsCountdown ? .countdown : .header
         // Content suppression applies only to an otherwise eligible header.
         // Keep candidate bookkeeping above, but consume no cadence, ID or
         // lane ownership on a skip. Panels and commands never ask this gate.
@@ -219,7 +248,7 @@ public struct GameTextSchedule: Sendable {
         lastSubmission = time; nextID += 1
         let request = Request(id: nextID, mode: mode, sourceTime: time)
         if wantsGear {
-            lastGearSubmission = time; gearGeometryStayed = true
+            lastGearSubmission = time; gearGeometryStayed = true; gearReadsOfPanel += 1
             // The geometry this read starts on, if this frame's was observed.
             let observed = observedGearTime == time ? observedGearBounds : nil
             gearReadBounds = observed; gearReadStill = observed != nil && observedGearResting

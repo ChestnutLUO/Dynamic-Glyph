@@ -130,7 +130,7 @@ public struct GameText: Sendable {
     public func title(_ text: String) -> Title {
         let key = Self.normalized(text)
         if packs.contains(where: { $0.bonusTitle == key }) { return .bonus }
-        if packs.contains(where: { $0.bountyTitle == key }) { return .bounty }
+        if packs.contains(where: { $0.bountyTitle == key }) || Self.otherBountyTitles.contains(key) { return .bounty }
         if Self.otherBonusTitles.contains(key) { return .unsupported }
         if packs.contains(where: { pack in pack.messageFragments.contains(where: key.contains) }) { return .message }
         return .other
@@ -139,6 +139,10 @@ public struct GameText: Sendable {
     /// Bonus titles of game languages without a pack yet.
     private static let otherBonusTitles: Set<String> = Set(
         GameLanguage.allCases.map { normalized(Pack.of($0).bonusTitle) })
+
+    /// Every language's Bounty Claimed title, normalized.
+    private static let otherBountyTitles: Set<String> = Set(
+        GameLanguage.allCases.map { normalized(Pack.of($0).bountyTitle) })
 
     /// The effect a line says was applied, such as "ITO EN (+)". The sign
     /// must be read: an effect line without one is not an effect.
@@ -154,6 +158,205 @@ public struct GameText: Sendable {
         switch value {
         case "itoen(+)", "itoentransmuter(+)": return "ITO EN (+)"
         case "itoen(-)", "itoentransmuter(-)": return "ITO EN (-)"
+        default: return nil
+        }
+    }
+
+    /// Whether a whole line is a countdown label of the game's map, such as
+    /// "6d 12h", "12h 30m" or "45m": one or two groups of one to three
+    /// digits, each followed by d, h, m or s, with optional spaces between.
+    /// A round map button with a countdown shows through the translucent
+    /// drop panel, and Vision reads it in whichever cell it falls (a Bonus
+    /// panel of a tester report). The same in every language.
+    public func isCountdown(_ text: String) -> Bool {
+        let scalars = Array(text.trimmingCharacters(in: .whitespaces).unicodeScalars)
+        var index = 0, groups = 0
+        while index < scalars.count {
+            guard groups < 2 else { return false }
+            while groups > 0, index < scalars.count, scalars[index] == " " { index += 1 }
+            let start = index
+            while index < scalars.count, ("0"..."9").contains(scalars[index]) { index += 1 }
+            guard (1...3).contains(index - start), index < scalars.count,
+                  "dhms".unicodeScalars.contains(scalars[index]) else { return false }
+            index += 1
+            groups += 1
+        }
+        return groups > 0
+    }
+
+    // MARK: - Countdowns the game states
+
+    /// The seconds a portal's cooldown message states, such as "Portal
+    /// running hot. Cooldown in 118s", and the code of the pack whose
+    /// template it matches. The message is the pack's template with its
+    /// number put in, compared as other game text is (case, spaces and
+    /// punctuation don't count): whatever follows `{0}` in the template,
+    /// the unit first, must follow the number, so "1185", a misread of
+    /// "118s", is no message. One to three digits without a leading zero:
+    /// 1 to 999. Templates are data (`Pack.cooldownTemplate`); another
+    /// language needs only its template.
+    public func cooldown(_ text: String) -> (seconds: Int, language: String)? {
+        let key = Self.normalized(text)
+        for pack in packs {
+            guard let parts = Self.templateParts(pack.cooldownTemplate),
+                  let seconds = Self.statedNumber(in: key, prefix: parts.prefix, suffix: parts.suffix) else { continue }
+            return (seconds, pack.code)
+        }
+        return nil
+    }
+
+    /// The drone view's move timer above MOVE, "59:58" or "0:42": one or
+    /// two digits of minutes, a colon, two of seconds, as the game shows it
+    /// in every language, with nothing else on the line but stray ASCII
+    /// marks at its ends (Vision read "59:39*" and "59:37'" beside the map's
+    /// markers). Seconds, 1 to 3,600: "0:00" (the drone may move) and
+    /// anything above 60:00 give nothing.
+    public func droneTimerSeconds(_ text: String) -> Int? { Self.droneTimerSeconds(text) }
+
+    public static func droneTimerSeconds(_ text: String) -> Int? {
+        // Each end loses ASCII marks and the whitespace beside them.
+        let dropped = { (scalar: Unicode.Scalar) in isStrayMark(scalar) || CharacterSet.whitespaces.contains(scalar) }
+        var scalars = Array(text.unicodeScalars)
+        while let first = scalars.first, dropped(first) { scalars.removeFirst() }
+        while let last = scalars.last, dropped(last) { scalars.removeLast() }
+        guard let colon = scalars.firstIndex(of: ":"), (1...2).contains(colon), scalars.count == colon + 3,
+              let minutes = asciiNumber(scalars[..<colon]), let seconds = asciiNumber(scalars[(colon + 1)...]),
+              seconds < 60 else { return nil }
+        let total = minutes * 60 + seconds
+        return (1...3600).contains(total) ? total : nil
+    }
+
+    /// The seconds until a burned-out portal resets, from the game's burnout
+    /// message, such as "Portal burned out. The Portal will reset in
+    /// 03:29:05.", and the code of the pack whose template it matches. The
+    /// game states hours, minutes and seconds: `能量塔过热故障。该能量塔将在` over
+    /// `03:29:05 后重置。` on a Simplified Chinese recording. So the time must
+    /// be one: one or two digits, a colon, two digits, a colon, two digits,
+    /// ASCII or full-width, under 24 hours and not zero. The text before and
+    /// after it, compared as other game text is, must be the template's. The
+    /// colons keep a misread from passing for a time, so the English
+    /// template, which ends with the time, needs no unit after it.
+    public func burnout(_ text: String) -> (seconds: Int, language: String)? {
+        let scalars = Array(text.unicodeScalars)
+        for clock in Self.clocks(in: scalars) {
+            let before = Self.normalized(String(String.UnicodeScalarView(scalars[..<clock.start])))
+            let after = Self.normalized(String(String.UnicodeScalarView(scalars[clock.end...])))
+            for pack in packs {
+                guard let parts = Self.clockTemplateParts(pack.burnoutTemplate),
+                      before == parts.prefix, after == parts.suffix else { continue }
+                return (clock.seconds, pack.code)
+            }
+        }
+        return nil
+    }
+
+    /// The seconds of each clock in `text` that `burnout(_:)` would take as
+    /// the time, left to right, whatever the text around it.
+    public static func clockSeconds(in text: String) -> [Int] {
+        clocks(in: Array(text.unicodeScalars)).map(\.seconds)
+    }
+
+    /// Each time of day form "3:29:05" or "03:29:05" in `scalars`, left to
+    /// right and apart: where it starts, where it ends (one past its last
+    /// scalar) and its seconds.
+    static func clocks(in scalars: [Unicode.Scalar]) -> [(start: Int, end: Int, seconds: Int)] {
+        var found: [(start: Int, end: Int, seconds: Int)] = []
+        var index = 0
+        while index < scalars.count {
+            if let clock = clock(in: scalars, at: index) {
+                found.append(clock)
+                index = clock.end
+            } else {
+                index += 1
+            }
+        }
+        return found
+    }
+
+    private static func clock(in scalars: [Unicode.Scalar], at start: Int) -> (start: Int, end: Int, seconds: Int)? {
+        var index = start, hours = 0
+        while index < scalars.count, index - start < 2, let digit = scalarDigitValue(scalars[index]) {
+            hours = hours * 10 + digit
+            index += 1
+        }
+        guard index > start else { return nil }
+        var parts = [hours]
+        for _ in 0..<2 {
+            guard index + 2 < scalars.count, isClockColon(scalars[index]),
+                  let tens = scalarDigitValue(scalars[index + 1]), let ones = scalarDigitValue(scalars[index + 2]) else { return nil }
+            parts.append(tens * 10 + ones)
+            index += 3
+        }
+        guard parts[0] < 24, parts[1] < 60, parts[2] < 60 else { return nil }
+        let seconds = parts[0] * 3600 + parts[1] * 60 + parts[2]
+        return seconds > 0 ? (start, index, seconds) : nil
+    }
+
+    private static func isClockColon(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == ":" || scalar == "\u{FF1A}"
+    }
+
+    /// A template's text before and after `{0}`, normalized, for a time put
+    /// in: nil without `{0}` or with nothing before it. The time's colons
+    /// mark where it ends, so nothing need follow it.
+    static func clockTemplateParts(_ template: String) -> (prefix: String, suffix: String)? {
+        guard let range = template.range(of: "{0}") else { return nil }
+        let prefix = normalized(String(template[..<range.lowerBound]))
+        guard !prefix.isEmpty else { return nil }
+        return (prefix, normalized(String(template[range.upperBound...])))
+    }
+
+    /// ASCII punctuation and symbols other than the colon.
+    private static func isStrayMark(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x21...0x2F, 0x3B...0x40, 0x5B...0x60, 0x7B...0x7E: return true
+        default: return false
+        }
+    }
+
+    private static func asciiNumber(_ scalars: ArraySlice<Unicode.Scalar>) -> Int? {
+        var value = 0
+        for scalar in scalars {
+            guard ("0"..."9").contains(scalar) else { return nil }
+            value = value * 10 + Int(scalar.value - 48)
+        }
+        return value
+    }
+
+    /// A template's text before and after `{0}`, normalized. Nil without
+    /// `{0}` or with nothing after it: the unit must follow the number.
+    static func templateParts(_ template: String) -> (prefix: String, suffix: String)? {
+        guard let range = template.range(of: "{0}") else { return nil }
+        let suffix = normalized(String(template[range.upperBound...]))
+        guard !suffix.isEmpty else { return nil }
+        return (normalized(String(template[..<range.lowerBound])), suffix)
+    }
+
+    /// The number between `prefix` and `suffix` when `key` is exactly the
+    /// two around one to three digits (ASCII or full-width) without a
+    /// leading zero.
+    static func statedNumber(in key: String, prefix: String, suffix: String) -> Int? {
+        guard key.count > prefix.count + suffix.count, key.hasPrefix(prefix), key.hasSuffix(suffix) else { return nil }
+        let digits = key.dropFirst(prefix.count).dropLast(suffix.count)
+        guard (1...3).contains(digits.count), let first = digits.first, digitValue(first) != 0 else { return nil }
+        var value = 0
+        for character in digits {
+            guard let digit = digitValue(character) else { return nil }
+            value = value * 10 + digit
+        }
+        return value
+    }
+
+    /// 0 to 9 for one ASCII or full-width digit, else nil.
+    public static func digitValue(_ character: Character) -> Int? {
+        guard character.unicodeScalars.count == 1, let scalar = character.unicodeScalars.first else { return nil }
+        return scalarDigitValue(scalar)
+    }
+
+    static func scalarDigitValue(_ scalar: Unicode.Scalar) -> Int? {
+        switch scalar.value {
+        case 0x30...0x39: return Int(scalar.value - 0x30)
+        case 0xFF10...0xFF19: return Int(scalar.value - 0xFF10)
         default: return nil
         }
     }
@@ -244,6 +447,15 @@ public struct GameText: Sendable {
         public let effectPrefixes: [String]
         public let items: [String: String]
         public let leadingWords: [String: Set<String>]
+        /// The cooldown message's template around its number, normalized:
+        /// empty strings for a pack without a usable template.
+        public let cooldownPrefix: String
+        public let cooldownSuffix: String
+        /// The burnout message's template around its time, normalized: an
+        /// empty prefix for a pack without one. The suffix may be empty, as
+        /// in English, where the time ends the message.
+        public let burnoutPrefix: String
+        public let burnoutSuffix: String
     }
 
     /// The packs this text matches against, the game's own language first.
@@ -253,12 +465,19 @@ public struct GameText: Sendable {
                   hackingLabel: pack.hackingLabel, speedLabel: pack.speedLabel, bonusTitle: pack.bonusTitle,
                   bountyTitle: pack.bountyTitle, messageFragments: pack.messageFragments,
                   effectSuffixes: pack.effectSuffixes, effectPrefixes: pack.effectPrefixes, items: pack.items,
-                  leadingWords: pack.leadingWords)
+                  leadingWords: pack.leadingWords,
+                  cooldownPrefix: Self.templateParts(pack.cooldownTemplate)?.prefix ?? "",
+                  cooldownSuffix: Self.templateParts(pack.cooldownTemplate)?.suffix ?? "",
+                  burnoutPrefix: Self.clockTemplateParts(pack.burnoutTemplate)?.prefix ?? "",
+                  burnoutSuffix: Self.clockTemplateParts(pack.burnoutTemplate)?.suffix ?? "")
         }
     }
 
     /// Every language's Bonus title, normalized: `title(_:)`'s `unsupported`.
     public static var allBonusTitles: Set<String> { otherBonusTitles }
+
+    /// Every language's Bounty Claimed title, normalized.
+    public static var allBountyTitles: Set<String> { otherBountyTitles }
 
     // MARK: - Packs
 
@@ -274,6 +493,13 @@ public struct GameText: Sendable {
         let bountyTitle: String
         /// Parts of the messages shown in a panel instead of drops.
         let messageFragments: [String]
+        /// The portal cooldown message as the game's text sheet gives it,
+        /// with `{0}` for the number (Docs/GAME_TEXT_TRANSLATIONS_ALL.csv).
+        var cooldownTemplate = ""
+        /// The burnout message, the game's own text, with `{0}` for the time
+        /// until the portal resets. Empty for a language with no evidence
+        /// of how the game fills `{0}` (`Docs/HACK_COUNTDOWNS.md`).
+        var burnoutTemplate = ""
         /// Normalized, after the effect's name: "applied", "已应用".
         let effectSuffixes: [String]
         /// Before the effect's name, where the language puts it first.
@@ -326,6 +552,9 @@ public struct GameText: Sendable {
             droneFooter: "dronefootage", hackingLabel: "hackingbonus", speedLabel: "speedbonus",
             bonusTitle: "bonusitems", bountyTitle: "bountyclaimed",
             messageFragments: ["bonus", "bounty", "claimed", "hacking", "speed", "cooldown", "scanner", "portalnot"],
+            cooldownTemplate: "Portal running hot. Cooldown in {0}s",
+            // Recorded over two lines, the time as 03:47:34.
+            burnoutTemplate: "Portal burned out. The Portal will reset in {0}.",
             effectSuffixes: ["applied"],
             items: table((levelledItems.union(unlevelledItems)).filter { !$0.hasPrefix("ITO EN") }.map { ($0, $0) }))
 
@@ -352,6 +581,9 @@ public struct GameText: Sendable {
             droneFooter: "遥控机画面", hackingLabel: "入侵奖励", speedLabel: "速度奖励",
             bonusTitle: "奖励物品", bountyTitle: "已申领小目标",
             messageFragments: ["过热", "冷却", "扫描器", "不在行动范围"],
+            cooldownTemplate: "能量塔过热。尚需{0}秒冷却。",
+            // Recorded over two lines, the time as 03:29:05.
+            burnoutTemplate: "能量塔过热故障。该能量塔将在 {0} 后重置。",
             effectSuffixes: ["已应用"],
             items: table(simplifiedChineseNames), leadingWords: leading(simplifiedChineseNames))
 
@@ -380,6 +612,10 @@ public struct GameText: Sendable {
             droneFooter: "ドローンの映像", hackingLabel: "hackbonus", speedLabel: "speedbonus",
             bonusTitle: "ボーナスアイテム", bountyTitle: "依頼完了",
             messageFragments: ["ヒート状態", "クールダウン", "スキャナー", "有効範囲外"],
+            cooldownTemplate: "ポータルはまだヒート状態です。クールダウンまで残り{0}秒",
+            // Recorded over three lines, the time as 03:46:29
+            // with the seconds' unit still after it.
+            burnoutTemplate: "ポータルがバーンアウトしました。ポータルは {0} 秒後にリセットされます。",
             effectSuffixes: ["を適用しました"],
             items: table(japaneseNames), leadingWords: leading(japaneseNames))
 
@@ -405,6 +641,9 @@ public struct GameText: Sendable {
             droneFooter: "遙控機畫面", hackingLabel: "入侵獎勵", speedLabel: "速度獎勵",
             bonusTitle: "獎勵物品", bountyTitle: "已申領小目標",
             messageFragments: ["過熱", "冷卻", "掃描器", "不在行動範圍"],
+            cooldownTemplate: "能量塔過熱。尚需{0}秒冷卻。",
+            // Recorded over two lines, the time as 03:46:52.
+            burnoutTemplate: "能量塔過熱了，該能量塔將於{0}後重新啟動。",
             effectSuffixes: [], effectPrefixes: ["已使用"],
             items: table(traditionalChineseNames), leadingWords: leading(traditionalChineseNames))
 
@@ -432,6 +671,9 @@ public struct GameText: Sendable {
             droneFooter: "드론화면", hackingLabel: "해킹보너스", speedLabel: "속도보너스",
             bonusTitle: "보너스아이템", bountyTitle: "현상금완료",
             messageFragments: ["과열", "냉각", "스캐너", "범위벗어남"],
+            cooldownTemplate: "포탈 과열! 필요 냉각 시간: {0}초",
+            // Recorded over two lines, the time as 03:46:11.
+            burnoutTemplate: "포털이 번아웃되었습니다. 포털이 {0} 후에 초기화됩니다.",
             effectSuffixes: ["이(가)적용되었습니다"],
             items: table(koreanNames), leadingWords: leading(koreanNames))
     }

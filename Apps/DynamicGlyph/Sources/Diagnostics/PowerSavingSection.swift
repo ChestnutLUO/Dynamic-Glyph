@@ -50,6 +50,7 @@ struct PowerSavingSection: View {
                         explanation(cut).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                .disabled(cut == .commandNoticeCache && logic != .swift)
             }
             if BenchmarkAvailability.isAvailable {
                 Toggle(isOn: $colorsByMode) { Text("Color floating window by reading mode") }
@@ -59,21 +60,35 @@ struct PowerSavingSection: View {
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
                 Text(verbatim: "Rests analysis on the map, reads the header less often between hacks, analyzes only the newest frame, and halves rates in Low Power Mode or when the iPhone is hot. Off runs the pipeline as before. Takes effect at the next Start.")
-                Text("Unless set here or in Settings, a capture runs New: the C++ engine with Swift logic, Direct planes, Lazy image, both hunt cuts, Plane gate, Header still skip and Gear lean read. Old is the Swift engine and logic with no cuts. The engine and its cuts take effect at the next Start; Power says which engine ran. Only the C++ engine honours Direct planes and the hunt cuts.",
-                     comment: "Diagnostics, Power saving, engine A/B: footer. 'New' and 'Old' are the two choices of Settings' Recognition engine page; 'Direct planes', 'Lazy image', the hunt cuts, 'Plane gate', 'Header still skip' and 'Gear lean read' are the switch titles above. 'Power' is the untranslated title of a Diagnostics section; 'Start' the capture button.")
+                Text("Unless set here or in Settings, a capture runs New: the C++ engine with Swift logic, Direct planes, Lazy image, both hunt cuts, Plane gate, Header still skip, Gear lean read, Header visual cache and Command notice cache. Old is the Swift engine and logic with no cuts. The engine and its cuts take effect at the next Start; Power says which engine ran. Only the C++ engine honours Direct planes and the hunt cuts.",
+                     comment: "Diagnostics, Power saving, engine A/B: footer. 'New' and 'Old' are the two choices of Settings' Recognition engine page; 'Direct planes', 'Lazy image', the hunt cuts, 'Plane gate', 'Header still skip', 'Gear lean read', 'Header visual cache' and 'Command notice cache' are the switch titles above. 'Power' is the untranslated title of a Diagnostics section; 'Start' the capture button.")
                 Text("Recognition logic runs the sequence tracking, result, gear and command reading, and the text parsers in Swift or C++. It takes effect at the next Start; Power says which ran.")
                 if BenchmarkAvailability.isAvailable {
                     Text("For testing with power saving on. Colors show the reading mode, not measured speed. Power shows the mode and maximum reading rate.")
                 }
             }
         }
+        .onReceive(RecognitionEngineSelection.changes) { _ in
+            cuts = AppPreferences().recognitionCuts
+        }
     }
 
     private func binding(_ cut: RecognitionCut) -> Binding<Bool> {
         Binding(get: { cuts.contains(cut) }, set: { on in
             if on { cuts.insert(cut) } else { cuts.remove(cut) }
-            AppPreferences().recognitionCuts = cuts
+            persistCuts()
         })
+    }
+
+    private func persistCuts() {
+        let preferences = AppPreferences()
+        if cuts == AppPreferences.defaultRecognitionCuts,
+           engine == AppPreferences.defaultRecognitionEngine,
+           logic == AppPreferences.defaultRecognitionLogic {
+            preferences.resetRecognitionCutsToDefault()
+        } else {
+            preferences.recognitionCuts = cuts
+        }
     }
 
     private func title(_ cut: RecognitionCut) -> Text {
@@ -91,6 +106,10 @@ struct PowerSavingSection: View {
         case .gearLanguageSettle: return Text("Gear language settle")
         case .headerWindowMask: return Text("Header window mask")
         case .headerCoverSkip: return Text("Header cover skip")
+        case .lazyPortalLevel: return Text("Lazy portal level")
+        case .headerVisualCache: return Text("Header visual cache")
+        case .commandNoticeCache: return Text("Command notice cache")
+        case .resultStageGate: return Text("Result stage gate")
         }
     }
 
@@ -122,6 +141,14 @@ struct PowerSavingSection: View {
             return Text("With Header still skip, leaves the floating window out when it covers part of the header, so that changes inside the window alone don't cause a read.")
         case .headerCoverSkip:
             return Text("Doesn't read the header while the floating window covers at least half of it, as nothing can be read there.")
+        case .lazyPortalLevel:
+            return Text("Keeps a copy of the portal screen instead of reading it, and reads it only if a hack follows, once the hack is over.")
+        case .headerVisualCache:
+            return Text("Skips reading blank headers and reuses header phrases confirmed by two reads, with periodic Vision spot-checks.")
+        case .commandNoticeCache:
+            return Text("Reuses command notices confirmed by two reads once two frames match all four quadrants. Swift logic only.")
+        case .resultStageGate:
+            return Text("Skips result text OCR before the final Glyph hexagon lights up and stops once a final Speed Bonus above 0% is confirmed.")
         }
     }
 }

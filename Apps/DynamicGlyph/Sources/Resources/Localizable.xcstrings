@@ -714,6 +714,190 @@
         }
       }
     },
+    "Lazy portal level" : {
+      "comment" : "Diagnostics, Power saving, engine A/B: switch title for a power cut. The portal screen shown before a hack is not read when it appears; a copy is kept and read only if a hack follows, for the portal's level.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ポータルレベルを後から読み取る"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "稍后读取能量塔等级"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "稍後讀取能量塔等級"
+          }
+        }
+      }
+    },
+    "Keeps a copy of the portal screen instead of reading it, and reads it only if a hack follows, once the hack is over." : {
+      "comment" : "Diagnostics, Power saving, engine A/B: one-line explanation under the 'Lazy portal level' switch. The portal screen is the game's screen of one portal, shown before a hack; reading it gives the portal's level.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ポータル画面を読み取る代わりにその写しを残し、ハックが続いた場合だけ、ハックの終了後に読み取ります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不立即读取能量塔画面，而是保留一份副本；只有随后进行了 Hack，才在 Hack 结束后读取它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不立即讀取能量塔畫面，而是保留一份副本；只有隨後進行了 Hack，才在 Hack 結束後讀取它。"
+          }
+        }
+      }
+    },
+    "Header visual cache" : {
+      "comment" : "Diagnostics, Power saving, engine A/B: switch title for the headerVisualCache power cut.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ヘッダー視覚キャッシュ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "标题视觉缓存"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "標題視覺快取"
+          }
+        }
+      }
+    },
+    "Skips reading blank headers and reuses header phrases confirmed by two reads, with periodic Vision spot-checks." : {
+      "comment" : "Diagnostics, Power saving, engine A/B: one-line explanation under the 'Header visual cache' switch.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "文字のないヘッダーの読み取りを省き、2回一致して確認された定型文を再利用して定期的にVisionで再確認します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "跳过无文字标题的读取，复用经两次读取确认的标题短语，并定期用 Vision 抽查核验。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "略過無文字標題的讀取，重用經兩次讀取確認的標題短語，並定期以 Vision 抽查核驗。"
+          }
+        }
+      }
+    },
+    "Command notice cache" : {
+      "comment" : "Diagnostics, Power saving, engine A/B: switch title for the commandNoticeCache power cut.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "コマンド通知キャッシュ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "指令提示缓存"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "指令提示快取"
+          }
+        }
+      }
+    },
+    "Reuses command notices confirmed by two reads once two frames match all four quadrants. Swift logic only." : {
+      "comment" : "Diagnostics, Power saving, engine A/B: one-line explanation under the 'Command notice cache' switch.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "2回の読み取りで確認されたコマンド通知を、4象限すべてが2フレーム一致したときに再利用します。Swiftロジックのみ有効。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "经两次读取确认的指令提示，在后续连续两帧四个象限全部严格匹配时直接复用。仅 Swift 逻辑生效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "經兩次讀取確認的指令提示，在後續連續兩幀四個象限全部嚴格匹配時直接重用。僅 Swift 邏輯生效。"
+          }
+        }
+      }
+    },
+    "Result stage gate" : {
+      "comment" : "Diagnostics, Power saving, engine A/B: switch title for the resultStageGate power cut.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "結果ステージゲート"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "结果阶段门控"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "結果階段門控"
+          }
+        }
+      }
+    },
+    "Skips result text OCR before the final Glyph hexagon lights up and stops once a final Speed Bonus above 0% is confirmed." : {
+      "comment" : "Diagnostics, Power saving, engine A/B: one-line explanation under the 'Result stage gate' switch.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最後のグリフの六角形が点灯するまで結果テキストのOCRを省き、0%超の最終スピードボーナスが確認されたら読み取りを止めます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在最后一个 Glyph 六边形亮起前跳过结果文本 OCR，并在确认最终速度加成大于 0% 后停止读取。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在最後一個 Glyph 六邊形亮起前略過結果文字 OCR，並在確認最終速度加成大於 0% 後停止讀取。"
+          }
+        }
+      }
+    },
     "With Header still skip, leaves the floating window out when it covers part of the header, so that changes inside the window alone don't cause a read." : {
       "comment" : "Diagnostics, Power saving, engine A/B: one-line explanation under the 'Header window mask' switch. 'Header' is the game's text line at the top of the screen; the floating window is this app's Picture in Picture window, which can sit over it.",
       "localizations" : {
@@ -737,25 +921,25 @@
         }
       }
     },
-    "Unless set here or in Settings, a capture runs New: the C++ engine with Swift logic, Direct planes, Lazy image, both hunt cuts, Plane gate, Header still skip and Gear lean read. Old is the Swift engine and logic with no cuts. The engine and its cuts take effect at the next Start; Power says which engine ran. Only the C++ engine honours Direct planes and the hunt cuts." : {
-      "comment" : "Diagnostics, Power saving, engine A/B: footer. 'New' and 'Old' are the two choices of Settings' Recognition engine page; 'Direct planes', 'Lazy image', the hunt cuts, 'Plane gate', 'Header still skip' and 'Gear lean read' are the switch titles above. 'Power' is the untranslated title of a Diagnostics section; 'Start' the capture button.",
+    "Unless set here or in Settings, a capture runs New: the C++ engine with Swift logic, Direct planes, Lazy image, both hunt cuts, Plane gate, Header still skip, Gear lean read, Header visual cache and Command notice cache. Old is the Swift engine and logic with no cuts. The engine and its cuts take effect at the next Start; Power says which engine ran. Only the C++ engine honours Direct planes and the hunt cuts." : {
+      "comment" : "Diagnostics, Power saving, engine A/B: footer. 'New' and 'Old' are the two choices of Settings' Recognition engine page; 'Direct planes', 'Lazy image', the hunt cuts, 'Plane gate', 'Header still skip', 'Gear lean read', 'Header visual cache' and 'Command notice cache' are the switch titles above. 'Power' is the untranslated title of a Diagnostics section; 'Start' the capture button.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "ここか設定で変更しない限り、キャプチャは「新」で動作します。C++ エンジンと Swift ロジックに、「プレーンを直接読む」「画像を遅延生成」、2 つの探索のカット、「プレーンで事前判定」「静止したヘッダーの読み取りを省く」と「ドロップ画面の再読み取りを省く」を加えたものです。「旧」はカットなしの Swift エンジンと Swift ロジックです。エンジンとカットは次回の開始時から有効になり、「Power」にどのエンジンが動作したかが表示されます。「プレーンを直接読む」と探索のカットは C++ エンジンのみが適用します。"
+            "value" : "ここか設定で変更しない限り、キャプチャは「新」で動作します。C++ エンジンと Swift ロジックに、「プレーンを直接読む」「画像を遅延生成」、2 つの探索のカット、「プレーンで事前判定」「静止したヘッダーの読み取りを省く」「ドロップ画面の再読み取りを省く」「ヘッダー視覚キャッシュ」と「コマンド通知キャッシュ」を加えたものです。「旧」はカットなしの Swift エンジンと Swift ロジックです。エンジンとカットは次回の開始時から有効になり、「Power」にどのエンジンが動作したかが表示されます。「プレーンを直接読む」と探索のカットは C++ エンジンのみが適用します。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "除非在此处或设置中更改，捕获会以“新版”运行：C++ 引擎与 Swift 逻辑，加上“直接读取平面”“延迟生成图像”、两项搜索削减项、“按像素平面预先判断”“标题栏未变时跳过读取”和“掉落画面精简读取”。“旧版”是不带削减项的 Swift 引擎与 Swift 逻辑。引擎和削减项在下次开始时生效；“Power”会显示实际运行的引擎。“直接读取平面”和搜索削减项仅由 C++ 引擎执行。"
+            "value" : "除非在此处或设置中更改，捕获会以“新版”运行：C++ 引擎与 Swift 逻辑，加上“直接读取平面”“延迟生成图像”、两项搜索削减项、“按像素平面预先判断”“标题栏未变时跳过读取”“掉落画面精简读取”“标题视觉缓存”和“指令提示缓存”。“旧版”是不带削减项的 Swift 引擎与 Swift 逻辑。引擎和削减项在下次开始时生效；“Power”会显示实际运行的引擎。“直接读取平面”和搜索削减项仅由 C++ 引擎执行。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "除非在此處或設定中變更，擷取會以「新版」執行：C++ 引擎與 Swift 邏輯，加上「直接讀取平面」「延遲產生影像」、兩項搜尋削減項目、「按像素平面預先判斷」「標題列未變時跳過讀取」和「掉落畫面精簡讀取」。「舊版」是不含削減項目的 Swift 引擎與 Swift 邏輯。引擎和削減項目在下次開始時生效；「Power」會顯示實際運行的引擎。「直接讀取平面」和搜尋削減項目僅由 C++ 引擎執行。"
+            "value" : "除非在此處或設定中變更，擷取會以「新版」執行：C++ 引擎與 Swift 邏輯，加上「直接讀取平面」「延遲產生影像」、兩項搜尋削減項目、「按像素平面預先判斷」「標題列未變時跳過讀取」「掉落畫面精簡讀取」「標題視覺快取」和「指令提示快取」。「舊版」是不含削減項目的 Swift 引擎與 Swift 邏輯。引擎和削減項目在下次開始時生效；「Power」會顯示實際運行的引擎。「直接讀取平面」和搜尋削減項目僅由 C++ 引擎執行。"
           }
         }
       }
@@ -14376,6 +14560,259 @@
         }
       }
     },
+    "Export Gear Records" : {
+      "comment" : "Shortcuts: the action that returns the gear records as a CSV file, without opening the app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "アイテムの記録を書き出す"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "导出装备记录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "匯出裝備記錄"
+          }
+        }
+      }
+    },
+    "Returns the gear read after your hacks as a CSV file, oldest first. Records still being read are left for the next time. Nothing is sent anywhere." : {
+      "comment" : "Shortcuts: what Export Gear Records does.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ハック後に読み取ったアイテムを CSV ファイルとして、古い順に返します。読み取り中の記録は次回に回されます。どこにも送信されません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "以 CSV 文件返回 Hack 后读取到的装备，从旧到新排列。仍在读取的记录留到下次。不会发送到任何地方。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "以 CSV 檔案傳回 Hack 後讀取到的裝備，由舊到新排列。仍在讀取的記錄留到下次。不會傳送到任何地方。"
+          }
+        }
+      }
+    },
+    "Since" : {
+      "comment" : "Shortcuts, Export Gear Records: only records from this date and time on. Empty exports all records.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "開始日"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "起始日期"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "起始日期"
+          }
+        }
+      }
+    },
+    "Only records from this date on. Leave empty for all records." : {
+      "comment" : "Shortcuts, Export Gear Records: what the Since field does.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "この日以降の記録のみ。空欄にするとすべての記録になります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "仅包含此日期及之后的记录。留空则导出全部记录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "僅包含此日期及之後的記錄。留空則匯出全部記錄。"
+          }
+        }
+      }
+    },
+    "Maximum records" : {
+      "comment" : "Shortcuts, Export Gear Records: the most records in one file. Empty means no limit.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最大件数"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最多记录数"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最多記錄數"
+          }
+        }
+      }
+    },
+    "The most records in the file, oldest first. Leave empty for no limit." : {
+      "comment" : "Shortcuts, Export Gear Records: what the Maximum records field does.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ファイルに含める記録の最大件数（古い順）。空欄にすると制限なしになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "文件中最多包含的记录数，从旧到新。留空则不限制。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "檔案中最多包含的記錄數，由舊到新。留空則不限制。"
+          }
+        }
+      }
+    },
+    "Export gear records since ${since}" : {
+      "comment" : "Shortcuts editor: Export Gear Records' summary. ${since} is the date chosen, or the field's name while it is empty.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "${since}以降のアイテムの記録を書き出す"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "导出${since}之后的装备记录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "匯出${since}之後的裝備記錄"
+          }
+        }
+      }
+    },
+    "Maximum rows" : {
+      "comment" : "Shortcuts, Export Gear Records: the most CSV rows in one file. Empty means no limit.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最大行数"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最多行数"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最多列數"
+          }
+        }
+      }
+    },
+    "The most rows in the file. A record's rows are never split. Leave empty for no limit." : {
+      "comment" : "Shortcuts, Export Gear Records: what the Maximum rows field does.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ファイルに含める最大行数。1 件の記録の行が分割されることはありません。空欄にすると制限なしになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "文件中最多包含的行数。同一条记录的各行不会被拆开。留空则不限制。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "檔案中最多包含的列數。同一筆記錄的各列不會被拆開。留空則不限制。"
+          }
+        }
+      }
+    },
+    "Page" : {
+      "comment" : "Shortcuts, Export Gear Records: which file of a history sent in several files, counted from 1.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ページ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "页码"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "頁碼"
+          }
+        }
+      }
+    },
+    "With a maximum set, the records are cut into files of that size: 1 is the oldest. To send a long history, ask for 1, 2, 3 and so on until no file comes back." : {
+      "comment" : "Shortcuts, Export Gear Records: what the Page field does.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最大件数や最大行数を設定すると、記録はその大きさのファイルに分けられます。1 が最も古いものです。長い履歴を送るには、ファイルが返らなくなるまで 1、2、3 と順に指定してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "设置了上限后，记录会按该大小分成多个文件，1 是最旧的一个。要发送很长的历史，请依次取 1、2、3……直到不再返回文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "設定上限後，記錄會依該大小分成多個檔案，1 是最舊的一個。要傳送很長的歷史，請依序取 1、2、3……直到不再傳回檔案。"
+          }
+        }
+      }
+    },
     "past week" : {
       "comment" : "English-only Siri synonym for Open Statistics' Last 7 days.",
       "shouldTranslate" : false
@@ -14654,6 +15091,75 @@
         }
       }
     },
+    "Community gear statistics, from the exports players choose to submit." : {
+      "comment" : "Settings, under Glyph Drop Stats, the row that opens the statistics website in the browser.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "プレイヤーが自分で送信したエクスポートによる、みんなのギア統計。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "社区装备统计，来自玩家自愿提交的导出文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "社群裝備統計，來自玩家自願提交的匯出檔案。"
+          }
+        }
+      }
+    },
+    "Open %@" : {
+      "comment" : "Gear export sheet: the button that opens the statistics website. The placeholder is the website's name, Glyph Drop Stats.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ を開く"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "打开 %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "打開 %@"
+          }
+        }
+      }
+    },
+    "A website where players submit this file and see everyone's totals. It opens in your browser; the app itself sends nothing." : {
+      "comment" : "Gear export sheet, under the button that opens the statistics website.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "プレイヤーがこのファイルを送信し、全員の合計を見られるウェブサイトです。ブラウザで開きます。アプリ自体は何も送信しません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "玩家可以在这个网站提交此文件，并查看所有人的合计。它会在浏览器中打开，App 本身不发送任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "玩家可以在這個網站提交此檔案，並查看所有人的合計。它會在瀏覽器中打開，App 本身不會傳送任何內容。"
+          }
+        }
+      }
+    },
     "If it's useful to you, give it a star." : {
       "comment" : "Settings, under Source code on GitHub. A star is GitHub's bookmark.",
       "localizations" : {
@@ -14926,6 +15432,2914 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "可在「設定」›「外觀」中選擇顏色主題與 App 圖示，全部免費。"
+          }
+        }
+      }
+    },
+    "Session logs stopped for this session: %@. Recognition carries on." : {
+      "comment" : "Shown when a session's log files can no longer be written, for example because storage is full. The placeholder is the system's error message.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このセッションのログの記録を停止しました：%@。認識は続きます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "本次会话的日志已停止记录：%@。识别仍会继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "本次工作階段的記錄已停止：%@。辨識仍會繼續。"
+          }
+        }
+      }
+    },
+    "Delete all reports" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "すべてのレポートを削除"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "删除所有报告"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "刪除所有報告"
+          }
+        }
+      }
+    },
+    "Delete all reports?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "すべてのレポートを削除しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "删除所有报告？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "要刪除所有報告嗎？"
+          }
+        }
+      }
+    },
+    "Delete all" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "すべて削除"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "全部删除"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "全部刪除"
+          }
+        }
+      }
+    },
+    "The logs, screenshots and recordings of every saved session are removed from this phone. A session that is still running is kept." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "保存されているすべてのセッションのログ、スクリーンショット、録画はこの iPhone から削除されます。実行中のセッションは残ります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "所有已保存会话的日志、截图和录制内容将从这部手机中删除。仍在运行的会话会保留。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "所有已儲存工作階段的記錄、截圖和錄影內容將從這支手機中刪除。仍在執行的工作階段會保留。"
+          }
+        }
+      }
+    },
+    "Saved sessions use %@ on this phone." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "保存されたセッションはこの iPhone で %@ を使用しています。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已保存的会话在这部手机上占用 %@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已儲存的工作階段在這支手機上佔用 %@。"
+          }
+        }
+      }
+    },
+    "Some reports couldn't be deleted." : {
+      "comment" : "Shown after Delete all reports when a folder could not be removed.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "一部のレポートを削除できませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "部分报告无法删除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "部分報告無法刪除。"
+          }
+        }
+      }
+    },
+    "Next hack reminder" : {
+      "comment" : "Settings: the row, page title and switch for showing the next hack's countdown and alerting before a portal's cooldown ends.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "次のハックのリマインダー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "下次 Hack 提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "下次 Hack 提醒"
+          }
+        }
+      }
+    },
+    "Alert before it ends" : {
+      "comment" : "Settings, Next hack reminder: picker title. Its values are durations such as '5 seconds': how long before a portal's cooldown ends the Dynamic Island opens with a sound.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "終了前のお知らせ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提前提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提前提醒"
+          }
+        }
+      }
+    },
+    "Alert on the Dynamic Island" : {
+      "comment" : "Settings, Next hack reminder: switch. On, the Dynamic Island opens by itself with a sound shortly before a portal's cooldown ends; off, only the countdown shows.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Island でお知らせ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在灵动岛上提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在動態島上提醒"
+          }
+        }
+      }
+    },
+    "Shows the time left until you can hack a portal again, or move the drone, in the floating window and the Dynamic Island, from the game's own messages. Before a portal's cooldown ends, the Dynamic Island opens by itself with a sound; the drone's never does." : {
+      "comment" : "Settings, Next hack reminder: footer. The reminder is a Live Activity alert that opens the Dynamic Island.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ポータルを再びハックできるまで、またはドローンを動かせるまでの残り時間を、ゲーム自身のメッセージから読み取り、フローティングウインドウと Dynamic Island に表示します。ポータルのクールダウンが終わる前に、Dynamic Island が音とともに自動で開きます。ドローンでは開きません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "根据游戏自身的消息，在悬浮窗和灵动岛中显示距离可以再次 Hack 能量塔或移动无人机的剩余时间。能量塔冷却结束前，灵动岛会自动展开并发出提示音；无人机不会。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "根據遊戲本身的訊息，在浮動視窗和動態島中顯示距離可以再次 Hack 能量塔或移動無人機的剩餘時間。能量塔冷卻結束前，動態島會自動展開並發出提示音；無人機不會。"
+          }
+        }
+      }
+    },
+    "The countdown still shows and its last seconds turn orange. The Dynamic Island does not open by itself and no sound plays." : {
+      "comment" : "Settings, Next hack reminder: footer while 'Alert on the Dynamic Island' is off.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "カウントダウンは引き続き表示され、最後の数秒はオレンジ色になります。Dynamic Island が自動で開くことはなく、音も鳴りません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "倒计时仍会显示，最后几秒变为橙色。灵动岛不会自动展开，也不会播放声音。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "倒數計時仍會顯示，最後幾秒變為橙色。動態島不會自動展開，也不會播放聲音。"
+          }
+        }
+      }
+    },
+    "The Dynamic Island is off, so the reminder shows only in the floating window, whose last seconds turn orange." : {
+      "comment" : "Settings, Next hack reminder: shown when the reminder is on but the Dynamic Island (the Live Activity) is off, so nothing alerts.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Island がオフのため、リマインダーはフローティングウインドウにのみ表示されます（残り数秒がオレンジ色になります）。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "灵动岛已关闭，因此提醒只会显示在悬浮窗中：最后几秒会变成橙色。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "動態島已關閉，因此提醒只會顯示在浮動視窗中：最後幾秒會變成橘色。"
+          }
+        }
+      }
+    },
+    "Portal cooldown ending" : {
+      "comment" : "Title of the next hack reminder's alert, which opens the Dynamic Island shortly before a portal can be hacked again.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ポータルのクールダウンがまもなく終了"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "能量塔冷却即将结束"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "能量塔冷卻即將結束"
+          }
+        }
+      }
+    },
+    "You can hack again in %lld seconds." : {
+      "comment" : "Body of the next hack reminder's alert. The placeholder is the lead the player chose, 3 to 15.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "あと %lld 秒で再びハックできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%lld 秒后可再次 Hack。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%lld 秒後可再次 Hack。"
+          }
+        }
+      }
+    },
+    "Floating window style" : {
+      "comment" : "Next hack reminder settings: how the floating window shows the countdown. The choices are Border, Blocks, Badge, Color, and Border and badge.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "フローティングウインドウのスタイル"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "悬浮窗样式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "浮動視窗樣式"
+          }
+        }
+      }
+    },
+    "Border" : {
+      "comment" : "Floating window style: a thin bar along the window's top edge shows the time left.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "枠"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "边框"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "邊框"
+          }
+        }
+      }
+    },
+    "Blocks" : {
+      "comment" : "Floating window style: five blocks, one per minute, along the window's top edge.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ブロック"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "方块"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "方塊"
+          }
+        }
+      }
+    },
+    "Badge" : {
+      "comment" : "Floating window style: a small pill with the time left in the window's corner.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "バッジ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "徽章"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "徽章"
+          }
+        }
+      }
+    },
+    "Color" : {
+      "comment" : "Floating window style: the window's edge changes color only.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "色"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "颜色"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "顏色"
+          }
+        }
+      }
+    },
+    "Border and badge" : {
+      "comment" : "Floating window style: the Border and Badge styles together.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "枠とバッジ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "边框和徽章"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "邊框和徽章"
+          }
+        }
+      }
+    },
+    "Glyph view" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "グリフ表示"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Glyph 视图"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Glyph 檢視"
+          }
+        }
+      }
+    },
+    "Off. Tap to turn on reading gear." : {
+      "comment" : "Home items card subtitle when result or gear reading is turned off.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "オフ。タップしてアイテムの読み取りをオンにします。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已关闭。轻点以开启装备掉落读取。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已關閉。點一下以開啟裝備掉落讀取。"
+          }
+        }
+      }
+    },
+    "Results and iCloud" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "結果と iCloud"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "结果与 iCloud"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "結果與 iCloud"
+          }
+        }
+      }
+    },
+    "Weakest" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "苦手順"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最易错"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最易錯"
+          }
+        }
+      }
+    },
+    "iCloud" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "iCloud"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "iCloud"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "iCloud"
+          }
+        }
+      }
+    },
+    "Show on the Island" : {
+      "comment" : "Dynamic Island settings: what the Island shows during a hack while the floating window is open. The choices are Glyphs and countdown, and Countdown only.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Island に表示"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在灵动岛中显示"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在動態島中顯示"
+          }
+        }
+      }
+    },
+    "Glyphs and countdown" : {
+      "comment" : "Show on the Island choice, the default: the hack's Glyphs and the next hack countdown.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "グリフとカウントダウン"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Glyph 和倒计时"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Glyph 和倒數計時"
+          }
+        }
+      }
+    },
+    "Countdown only" : {
+      "comment" : "Show on the Island choice: during a hack the Island shows only the next hack countdown, not the Glyphs.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "カウントダウンのみ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "仅倒计时"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "僅倒數計時"
+          }
+        }
+      }
+    },
+    "Applies while the floating window is open." : {
+      "comment" : "Footer under Show on the Island: the choice applies only while the floating window is open.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "フローティングウインドウが開いている間だけ適用されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "仅在悬浮窗打开时生效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "僅在浮動視窗開啟時生效。"
+          }
+        }
+      }
+    },
+    "%lld cooldowns have ended" : {
+      "comment" : "Title of a long-cooldown reminder for several cooldowns that shared one reminder. The placeholder is how many.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%lld件のクールダウンが終了しました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%lld 个冷却已结束"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%lld 個冷卻已結束"
+          }
+        }
+      }
+    },
+    "%lld cooldowns · %@–%@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "クールダウン%1$lld件 · %2$@〜%3$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$lld 个冷却 · %2$@–%3$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$lld 個冷卻 · %2$@–%3$@"
+          }
+        }
+      }
+    },
+    "A notification with a sound, like a message. Silent mode and Focus can keep it quiet." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "メッセージのような、サウンド付きの通知です。消音モードや集中モード中は鳴らないことがあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "像信息一样带声音的通知。静音模式和专注模式可能会让它不发声。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "像訊息一樣帶聲音的通知。靜音模式和專注模式可能會讓它不發聲。"
+          }
+        }
+      }
+    },
+    "After a hack, the Dynamic Island counts down the portal's cooldown and opens with a sound just before it ends." : {
+      "comment" : "What's New card for the next hack reminder, for a player using the Dynamic Island. Never mention notifications: the reminder is not one.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ハック後、Dynamic Island がポータルのクールダウンをカウントダウンし、終了直前にサウンドとともに開きます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Hack 后，灵动岛会倒数能量塔的冷却时间，并在结束前展开并发出声音。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Hack 後，動態島會倒數能量塔的冷卻時間，並在結束前展開並發出聲音。"
+          }
+        }
+      }
+    },
+    "After a hack, the floating window counts down the portal's cooldown, and its last seconds turn orange." : {
+      "comment" : "What's New card for the next hack reminder, for a player not using the Dynamic Island. Never mention notifications: the reminder is not one.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ハック後、フローティングウインドウがポータルのクールダウンをカウントダウンし、最後の数秒はオレンジ色になります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Hack 后，悬浮窗会倒数能量塔的冷却时间，最后几秒变为橙色。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Hack 後，浮動視窗會倒數能量塔的冷卻時間，最後幾秒變為橙色。"
+          }
+        }
+      }
+    },
+    "Alarm" : {
+      "comment" : "How a long cooldown's reminder goes off: an alarm, as the Clock app's.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "アラーム"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "闹钟"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "鬧鐘"
+          }
+        }
+      }
+    },
+    "Alarms" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "アラーム"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "闹钟"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "鬧鐘"
+          }
+        }
+      }
+    },
+    "Alarms and notifications are off for Dynamic Glyph in the Settings app, so no reminder can be set." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「設定」App で Dynamic Glyph のアラームと通知がオフのため、リマインダーを設定できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“设置”App 中已关闭 Dynamic Glyph 的闹钟和通知，因此无法设置提醒。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「設定」App 中已關閉 Dynamic Glyph 的鬧鐘和通知，因此無法設定提醒。"
+          }
+        }
+      }
+    },
+    "Alarms are off for Dynamic Glyph in the Settings app, so reminders use notifications." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「設定」App で Dynamic Glyph のアラームがオフのため、リマインダーは通知で届きます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“设置”App 中已关闭 Dynamic Glyph 的闹钟，因此提醒将以通知送达。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「設定」App 中已關閉 Dynamic Glyph 的鬧鐘，因此提醒將以通知送達。"
+          }
+        }
+      }
+    },
+    "Allow" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "許可"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "允许"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "允許"
+          }
+        }
+      }
+    },
+    "Allowed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "許可済み"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已允许"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已允許"
+          }
+        }
+      }
+    },
+    "Always remind" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "常に知らせる"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "始终提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "一律提醒"
+          }
+        }
+      }
+    },
+    "Answer a cooldown reminder" : {
+      "comment" : "Name of the action behind the Remind me and No buttons of a long cooldown's question on the Dynamic Island. Not shown in Shortcuts.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "クールダウンのリマインダーに答える"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "回应冷却提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "回應冷卻提醒"
+          }
+        }
+      }
+    },
+    "Ask" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "毎回確認"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "询问"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "詢問"
+          }
+        }
+      }
+    },
+    "Ask needs the Dynamic Island. With it off, long cooldowns get no reminder." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「毎回確認」には Dynamic Island が必要です。オフの場合、長いクールダウンのリマインダーは設定されません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“询问”需要灵动岛。关闭时，长冷却不会设置提醒。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「詢問」需要動態島。關閉時，長冷卻不會設定提醒。"
+          }
+        }
+      }
+    },
+    "Bell" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ベル"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "钟声"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "鐘聲"
+          }
+        }
+      }
+    },
+    "Change setup" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "設定を変更"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "更改设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "更改設定"
+          }
+        }
+      }
+    },
+    "Changes apply to reminders set from now on." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "変更は、これから設定するリマインダーに適用されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "更改将应用于此后设置的提醒。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "更改將套用於此後設定的提醒。"
+          }
+        }
+      }
+    },
+    "Chime" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "チャイム"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "叮咚"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "叮咚"
+          }
+        }
+      }
+    },
+    "Cooldown" : {
+      "comment" : "Parameter of the Answer a cooldown reminder action: which cooldown the answer is for. Not shown in Shortcuts.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "クールダウン"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "冷却"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "冷卻"
+          }
+        }
+      }
+    },
+    "Cooldown · %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "クールダウン · %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "冷却 · %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "冷卻 · %@"
+          }
+        }
+      }
+    },
+    "Countdown only on the Island" : {
+      "comment" : "What's New card title: the Dynamic Island can show only the countdown while the floating window is open.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Island にカウントダウンのみ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "灵动岛仅显示倒计时"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "動態島僅顯示倒數計時"
+          }
+        }
+      }
+    },
+    "Drone cooldown found" : {
+      "comment" : "Title of the alert that opens the Dynamic Island with a long cooldown's question: the drone's move timer was read.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ドローンのクールダウンを検出"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "发现无人机冷却"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "發現無人機冷卻"
+          }
+        }
+      }
+    },
+    "Drone · %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ドローン · %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "无人机 · %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無人機 · %@"
+          }
+        }
+      }
+    },
+    "Dynamic Glyph read this cooldown in Ingress." : {
+      "comment" : "Body of a long-cooldown reminder: where the time came from.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "このクールダウンは Dynamic Glyph が Ingress から読み取りました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "此冷却由 Dynamic Glyph 从 Ingress 中读取。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "此冷卻由 Dynamic Glyph 從 Ingress 中讀取。"
+          }
+        }
+      }
+    },
+    "Dynamic Glyph reads the portal's cooldown after each hack and counts it down in the floating window, whose last seconds turn orange." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Glyph はハックのたびにポータルのクールダウンを読み取り、フローティングウインドウでカウントダウンします。最後の数秒はオレンジ色になります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每次 Hack 后，Dynamic Glyph 会读取能量塔的冷却时间并在悬浮窗中倒数，最后几秒变为橙色。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每次 Hack 後，Dynamic Glyph 會讀取能量塔的冷卻時間並在浮動視窗中倒數，最後幾秒變為橙色。"
+          }
+        }
+      }
+    },
+    "Dynamic Glyph reads the portal's cooldown after each hack. Before it ends, the Dynamic Island opens by itself with a sound." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Glyph はハックのたびにポータルのクールダウンを読み取ります。終了前に Dynamic Island がサウンドとともに自動で開きます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每次 Hack 后，Dynamic Glyph 会读取能量塔的冷却时间。结束前，灵动岛会自动展开并发出声音。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每次 Hack 後，Dynamic Glyph 會讀取能量塔的冷卻時間。結束前，動態島會自動展開並發出聲音。"
+          }
+        }
+      }
+    },
+    "Fixes" : {
+      "comment" : "What's New, heading of the fixes.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "修正"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "修复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "修正"
+          }
+        }
+      }
+    },
+    "Improvements" : {
+      "comment" : "What's New, heading of the improvements.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "改善"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "改进"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "改進"
+          }
+        }
+      }
+    },
+    "Long cooldown found" : {
+      "comment" : "Title of the alert that opens the Dynamic Island with a long cooldown's question, for a cooldown with no name of its own.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長いクールダウンを検出"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "发现长冷却"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "發現長冷卻"
+          }
+        }
+      }
+    },
+    "Long cooldown reminders" : {
+      "comment" : "What's New card title: reminders when a long cooldown, such as the drone's, ends.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長いクールダウンのリマインダー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "长冷却提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長冷卻提醒"
+          }
+        }
+      }
+    },
+    "Long cooldown reminders are on." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長いクールダウンのリマインダーはオンです。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "长冷却提醒已打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長冷卻提醒已開啟。"
+          }
+        }
+      }
+    },
+    "Long cooldowns" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長いクールダウン"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "长冷却"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長冷卻"
+          }
+        }
+      }
+    },
+    "Never" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "しない"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从不"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "永不"
+          }
+        }
+      }
+    },
+    "No reminder" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "リマインダーなし"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不提醒"
+          }
+        }
+      }
+    },
+    "Not allowed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "未許可"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "未允许"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "未允許"
+          }
+        }
+      }
+    },
+    "Notification" : {
+      "comment" : "How a long cooldown's reminder goes off: a notification.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "通知"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "通知"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "通知"
+          }
+        }
+      }
+    },
+    "Notifications" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "通知"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "通知"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "通知"
+          }
+        }
+      }
+    },
+    "Notifications are off for Dynamic Glyph in the Settings app, so no reminder can be set." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「設定」App で Dynamic Glyph の通知がオフのため、リマインダーを設定できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“设置”App 中已关闭 Dynamic Glyph 的通知，因此无法设置提醒。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「設定」App 中已關閉 Dynamic Glyph 的通知，因此無法設定提醒。"
+          }
+        }
+      }
+    },
+    "Notifications are off for Dynamic Glyph in the Settings app, so reminders use alarms." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「設定」App で Dynamic Glyph の通知がオフのため、リマインダーはアラームで届きます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“设置”App 中已关闭 Dynamic Glyph 的通知，因此提醒将以闹钟送达。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「設定」App 中已關閉 Dynamic Glyph 的通知，因此提醒將以鬧鐘送達。"
+          }
+        }
+      }
+    },
+    "Off unless you turn them on. You can change this later in Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "オンにしない限りオフのままです。あとで設定から変更できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "除非你打开，否则保持关闭。之后可以在设置中更改。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "除非你開啟，否則保持關閉。之後可以在設定中更改。"
+          }
+        }
+      }
+    },
+    "Pulse" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "パルス"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "脉冲"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "脈衝"
+          }
+        }
+      }
+    },
+    "Ready" : {
+      "comment" : "Live Activity: a portal's cooldown has just ended and it can be hacked again. Shown for three seconds.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "準備完了"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "就绪"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "就緒"
+          }
+        }
+      }
+    },
+    "Remind by" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "通知方法"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提醒方式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提醒方式"
+          }
+        }
+      }
+    },
+    "Remind me" : {
+      "comment" : "Parameter of the Answer a cooldown reminder action: whether the player asked to be reminded. Not shown in Shortcuts.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "知らせる"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提醒我"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提醒我"
+          }
+        }
+      }
+    },
+    "Remind you when it ends?" : {
+      "comment" : "Body of the alert that opens the Dynamic Island with a long cooldown's question; the buttons are on the Island and the Lock Screen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "終了時に知らせますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "结束时提醒你吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "結束時提醒你嗎？"
+          }
+        }
+      }
+    },
+    "Remind you when the drone can move?" : {
+      "comment" : "Body of the alert that opens the Dynamic Island with the drone cooldown's question; the buttons are on the Island and the Lock Screen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ドローンが移動できるようになったら知らせますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "无人机可以移动时提醒你吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無人機可以移動時提醒你嗎？"
+          }
+        }
+      }
+    },
+    "Remind you when you can hack a portal again?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ポータルを再びハックできるようになったら知らせますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "能量塔可以再次 Hack 时提醒你吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "能量塔可以再次 Hack 時提醒你嗎？"
+          }
+        }
+      }
+    },
+    "Reminder" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "リマインダー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提醒"
+          }
+        }
+      }
+    },
+    "Reminder at %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ にリマインダー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 提醒"
+          }
+        }
+      }
+    },
+    "Reminder not set" : {
+      "comment" : "Dynamic Island and Lock Screen, for four seconds when a long cooldown's reminder could not be scheduled.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "リマインダー未設定"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "未设置提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "未設定提醒"
+          }
+        }
+      }
+    },
+    "Reminder set for %@ · %@" : {
+      "comment" : "Floating window, for a few seconds after a long cooldown's reminder was scheduled while no Live Activity runs. First: when it goes off. Second: Notification or Alarm.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$@ にリマインダーを設定 · %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已设置 %1$@ 的提醒 · %2$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已設定 %1$@ 的提醒 · %2$@"
+          }
+        }
+      }
+    },
+    "Reminders" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "リマインダー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提醒"
+          }
+        }
+      }
+    },
+    "Reminders for long cooldowns" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長いクールダウンのリマインダー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "长冷却提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長冷卻提醒"
+          }
+        }
+      }
+    },
+    "Rings even in Silent mode or during a Focus. Tap the stop button or open Dynamic Glyph to silence it. Swiping it away can leave the Dynamic Island blank." : {
+      "comment" : "Long cooldown setup, Alarm option. How to silence an alarm and avoid a lingering empty Dynamic Island.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "消音モードや集中モード中でも鳴ります。停止ボタンをタップするか、Dynamic Glyph を開くと止まります。スワイプで消すと、Dynamic Island に空の表示が残ることがあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "即使在静音模式或专注模式下也会响铃。轻点停止按钮或打开 Dynamic Glyph 即可停止响铃。滑走闹钟可能会让灵动岛留下空白区域。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "即使在靜音模式或專注模式下也會響鈴。點一下停止按鈕或打開 Dynamic Glyph 即可停止響鈴。滑掉鬧鐘可能會讓動態島留下空白區域。"
+          }
+        }
+      }
+    },
+    "Set up reminders…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "リマインダーを設定…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "设置提醒…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "設定提醒…"
+          }
+        }
+      }
+    },
+    "Show long cooldowns" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長いクールダウンを表示"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "显示长冷却"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "顯示長冷卻"
+          }
+        }
+      }
+    },
+    "Simpler screens, with fewer repeated controls and explanations." : {
+      "comment" : "What's New, improvements: a line about the app's screens.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "画面がシンプルになり、重複した操作や説明が減りました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "界面更简洁，重复的控件和说明更少。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "介面更簡潔，重複的控制項和說明更少。"
+          }
+        }
+      }
+    },
+    "Sound" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "サウンド"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "声音"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "聲音"
+          }
+        }
+      }
+    },
+    "Statistics chart labels no longer crowd together on long time ranges." : {
+      "comment" : "What's New, fixes: a line about the Statistics chart.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長い期間を表示しても、統計グラフのラベルが重ならなくなりました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "统计图表在较长时间范围内的标签不再挤在一起。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "統計圖表在較長時間範圍內的標籤不再擠在一起。"
+          }
+        }
+      }
+    },
+    "Time Sensitive" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "時間確定通知"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "时效性通知"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "時效性通知"
+          }
+        }
+      }
+    },
+    "Time Sensitive notifications can show during a Focus when iOS allows it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "iOS が許可している場合、時間確定通知は集中モード中でも表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在 iOS 允许时，时效性通知可在专注模式期间显示。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在 iOS 允許時，時效性通知可在專注模式期間顯示。"
+          }
+        }
+      }
+    },
+    "Turn on" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "オンにする"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "打开"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "開啟"
+          }
+        }
+      }
+    },
+    "Version %@" : {
+      "comment" : "What's New, above one version's changes when several versions are listed.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "バージョン %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "版本 %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "版本 %@"
+          }
+        }
+      }
+    },
+    "What's new" : {
+      "comment" : "Title of the screen listing the changes of several versions.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "新機能"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "新功能"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "新功能"
+          }
+        }
+      }
+    },
+    "What's new in %@" : {
+      "comment" : "Title of the screen listing a version's changes. The placeholder is the version, such as 1.3.5.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ の新機能"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 新功能"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 新功能"
+          }
+        }
+      }
+    },
+    "When found" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "検出したとき"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "发现时"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "發現時"
+          }
+        }
+      }
+    },
+    "While the floating window is open, the Dynamic Island can show just the countdown." : {
+      "comment" : "What's New card for the Island's Countdown only mode.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "フローティングウインドウを開いている間、Dynamic Island にカウントダウンだけを表示できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "悬浮窗打开时，灵动岛可以只显示倒计时。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "浮動視窗開啟時，動態島可以只顯示倒數計時。"
+          }
+        }
+      }
+    },
+    "You can change this later in Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "あとで設定から変更できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "之后可以在设置中更改。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "之後可以在設定中更改。"
+          }
+        }
+      }
+    },
+    "Your cooldown has ended" : {
+      "comment" : "Title of a long-cooldown reminder for a cooldown with no name of its own.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "クールダウンが終了しました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "冷却已结束"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "冷卻已結束"
+          }
+        }
+      }
+    },
+    "Your drone can move again" : {
+      "comment" : "Title of the long-cooldown reminder when the drone's move timer has run out.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ドローンが再び移動できます"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "无人机可以再次移动了"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無人機可以再次移動了"
+          }
+        }
+      }
+    },
+    "Ringtone" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "着信音"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "电话铃声"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "鈴聲"
+          }
+        }
+      }
+    },
+    "Default is the iPhone's alarm sound. Tap the others to hear them. An alarm repeats its sound until you stop it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「標準」は iPhone のアラーム音です。ほかのサウンドはタップすると試聴できます。アラームは止めるまで繰り返し鳴ります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“默认”是 iPhone 的闹钟声音。轻点其他声音即可试听。闹钟会重复响铃，直到你停止它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「預設」是 iPhone 的鬧鐘聲音。點一下其他聲音即可試聽。鬧鐘會重複響鈴，直到你停止它。"
+          }
+        }
+      }
+    },
+    "Default is the iPhone's notification sound and Ringtone its ringtone. Tap the others to hear them." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「標準」は iPhone の通知音、「着信音」は iPhone の着信音です。ほかのサウンドはタップすると試聴できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“默认”是 iPhone 的通知声音，“电话铃声”是 iPhone 的电话铃声。轻点其他声音即可试听。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "「預設」是 iPhone 的通知聲音，「鈴聲」是 iPhone 的鈴聲。點一下其他聲音即可試聽。"
+          }
+        }
+      }
+    },
+    "Show less" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "表示を減らす"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "收起"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "收起"
+          }
+        }
+      }
+    },
+    "Show all (%lld)" : {
+      "comment" : "Home, reminders card: shows every reminder. The placeholder is how many there are.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "すべて表示（%lld）"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "显示全部（%lld）"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "顯示全部（%lld）"
+          }
+        }
+      }
+    },
+    "Cancel reminder" : {
+      "comment" : "Reminder lists on Home and in Settings: the swipe button, context menu item and VoiceOver action that cancel a scheduled reminder.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "リマインダーをキャンセル"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "取消提醒"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "取消提醒"
+          }
+        }
+      }
+    },
+    "Open Ingress from a reminder" : {
+      "comment" : "Name of the action behind the Open Ingress button of a long cooldown's alarm. Not shown in Shortcuts.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "リマインダーから Ingress を開く"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从提醒打开 Ingress"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "從提醒打開 Ingress"
+          }
+        }
+      }
+    },
+    "Reminder alarm" : {
+      "comment" : "Parameter of the Open Ingress from a reminder action: which alarm's button was tapped. Not shown in Shortcuts.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "リマインダーのアラーム"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提醒闹钟"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提醒鬧鐘"
+          }
+        }
+      }
+    },
+    "Delete after 90 days" : {
+      "comment" : "Result options: switch that deletes kept hacks and item drops once they are 90 days old.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "90 日後に削除"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "90 天后删除"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "90 天後刪除"
+          }
+        }
+      }
+    },
+    "Keep at most 1,000" : {
+      "comment" : "Result options: switch that keeps only the newest 1,000 hacks and the newest 1,000 item drops.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最大 1,000 件まで保存"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最多保留 1,000 次"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最多保留 1,000 次"
+          }
+        }
+      }
+    },
+    "Keeps every hack and item drop for 90 days. Only what was read is kept, never pictures of the screen." : {
+      "comment" : "Result options footer: retention, with the 1,000 limit turned off.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "すべてのハックとドロップを 90 日間保存します。保存するのは読み取った内容だけで、画面の画像は保存しません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "保留所有 Hack 和掉落 90 天。只保留读取到的内容，从不保留屏幕图像。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "保留所有 Hack 和掉落 90 天。只保留讀取到的內容，從不保留螢幕影像。"
+          }
+        }
+      }
+    },
+    "Keeps the newest 1,000 hacks and 1,000 item drops, however old. Only what was read is kept, never pictures of the screen." : {
+      "comment" : "Result options footer: retention, with the 90-day limit turned off.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最新の 1,000 件のハックと 1,000 件のドロップを、期間に関係なく保存します。保存するのは読み取った内容だけで、画面の画像は保存しません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "保留最新的 1,000 次 Hack 和 1,000 次掉落，不论时间多久。只保留读取到的内容，从不保留屏幕图像。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "保留最新的 1,000 次 Hack 和 1,000 次掉落，不論時間多久。只保留讀取到的內容，從不保留螢幕影像。"
+          }
+        }
+      }
+    },
+    "Keeps every hack and item drop until you clear them. A long history takes more space and can make Statistics slower to open. Only what was read is kept, never pictures of the screen." : {
+      "comment" : "Result options footer: retention, with both limits turned off.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "消去するまで、すべてのハックとドロップを保存します。履歴が長くなると容量を使い、統計を開くのが遅くなることがあります。保存するのは読み取った内容だけで、画面の画像は保存しません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "保留所有 Hack 和掉落，直到你清除为止。记录越多，占用空间越大，打开统计也可能变慢。只保留读取到的内容，从不保留屏幕图像。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "保留所有 Hack 和掉落，直到你清除為止。記錄越多，佔用空間越大，打開統計也可能變慢。只保留讀取到的內容，從不保留螢幕影像。"
+          }
+        }
+      }
+    },
+    "Other iPhones that sync still apply their own limits, and what they delete is deleted here too." : {
+      "comment" : "Result options footer, with iCloud sync on and a retention limit turned off on this iPhone.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "同期している他の iPhone では、それぞれの設定で削除が行われ、その削除はこの iPhone にも反映されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "同步的其他 iPhone 仍按各自的限制删除，它们删除的内容在这里也会被删除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "同步的其他 iPhone 仍依各自的限制刪除，它們刪除的內容在這裡也會被刪除。"
+          }
+        }
+      }
+    },
+    "Delete older results?" : {
+      "comment" : "Result options: asked when turning on a retention limit would delete saved results.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "古い結果を削除しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "删除较早的结果？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "刪除較早的結果？"
+          }
+        }
+      }
+    },
+    "Saved hacks and item drops beyond this limit are deleted now, also from iCloud and your other iPhones that sync with it. It can't be undone." : {
+      "comment" : "Result options: message when turning on a retention limit deletes saved results, with iCloud sync on.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "この制限を超える保存済みのハックとドロップを今すぐ削除します。iCloud と同期している他の iPhone からも削除されます。元に戻すことはできません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "超出此限制的已保存 Hack 和掉落会立即删除，也会从 iCloud 以及与其同步的其他 iPhone 删除，且无法撤销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "超出此限制的已儲存 Hack 和掉落會立即刪除，也會從 iCloud 以及與其同步的其他 iPhone 刪除，且無法復原。"
+          }
+        }
+      }
+    },
+    "Saved hacks and item drops beyond this limit are deleted now. It can't be undone." : {
+      "comment" : "Result options: message when turning on a retention limit deletes saved results.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "この制限を超える保存済みのハックとドロップを今すぐ削除します。元に戻すことはできません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "超出此限制的已保存 Hack 和掉落会立即删除，且无法撤销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "超出此限制的已儲存 Hack 和掉落會立即刪除，且無法復原。"
+          }
+        }
+      }
+    },
+    "%lld portals can be hacked again" : {
+      "comment" : "Reminder for several burned-out portals that the game has reset, on the Dynamic Island and Lock Screen while capture runs, and as the alarm's or notification's title. The placeholder is how many.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%lld件のポータルを再びハックできます"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%lld 个能量塔可以再次入侵了"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%lld 個能量塔可以再次入侵了"
+          }
+        }
+      }
+    },
+    "The portal can be hacked again" : {
+      "comment" : "Reminder when a burned-out portal has been reset by the game, on the Dynamic Island and Lock Screen while capture runs, and as the alarm's or notification's title.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ポータルを再びハックできます"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "能量塔可以再次入侵了"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "能量塔可以再次入侵了"
+          }
+        }
+      }
+    },
+    "Portal burnout found" : {
+      "comment" : "Title of the alert that opens the Dynamic Island with a long cooldown's question: the game said a portal burned out and when it resets.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ポータルのバーンアウトを検出"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "发现能量塔过热故障"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "發現能量塔過熱"
+          }
+        }
+      }
+    },
+    "Remind you when the portal resets?" : {
+      "comment" : "Body of the alert that opens the Dynamic Island with a burned-out portal's question; the buttons are on the Island and the Lock Screen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ポータルがリセットされたら知らせますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "能量塔重置时提醒你吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "能量塔重新啟動時提醒你嗎？"
+          }
+        }
+      }
+    },
+    "%lld portals resetting · %@–%@" : {
+      "comment" : "Reminder list: several burned-out portals that reset within five minutes and share one reminder. First: how many. Second and third: when the first and the last reset.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "リセット待ちのポータル%1$lld件 · %2$@〜%3$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$lld 个能量塔待重置 · %2$@–%3$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$lld 個能量塔待重新啟動 · %2$@–%3$@"
+          }
+        }
+      }
+    },
+    "Portal reset · %@" : {
+      "comment" : "Reminder list: a burned-out portal's reset. The placeholder is when the game resets it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ポータルのリセット · %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "能量塔重置 · %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "能量塔重新啟動 · %@"
+          }
+        }
+      }
+    },
+    "A reminder when the drone can move again or a burned-out portal resets. Dynamic Glyph reads the time in the game." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ドローンが再び移動できるようになったとき、またはバーンアウトしたポータルがリセットされたときに知らせます。時間は Dynamic Glyph がゲーム内から読み取ります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "无人机可以再次移动或过热故障的能量塔重置时提醒你。Dynamic Glyph 会从游戏中读取时间。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無人機可以再次移動或過熱的能量塔重新啟動時提醒你。Dynamic Glyph 會從遊戲中讀取時間。"
+          }
+        }
+      }
+    },
+    "The drone's cooldown and a burned-out portal's reset last much longer than a hack's cooldown. Dynamic Glyph can remind you by alarm or notification when they end, even after you stop sharing your screen." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ドローンのクールダウンとバーンアウトしたポータルのリセットは、ハックのクールダウンよりずっと長く続きます。画面共有を止めた後でも、終了時に Dynamic Glyph がアラームや通知で知らせます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "无人机的冷却和过热故障能量塔的重置比入侵冷却长得多。即使你已停止共享屏幕，Dynamic Glyph 也能在结束时用闹钟或通知提醒你。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無人機的冷卻和過熱能量塔的重新啟動比入侵冷卻長得多。即使你已停止分享螢幕，Dynamic Glyph 也能在結束時用鬧鐘或通知提醒你。"
+          }
+        }
+      }
+    },
+    "Remind you when a long cooldown ends?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長いクールダウンが終わったら知らせますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "长冷却结束时提醒你吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "長冷卻結束時提醒你嗎？"
+          }
+        }
+      }
+    },
+    "Dynamic Glyph reads the drone's cooldown and a burned-out portal's reset in Ingress. When one is long, a reminder can go off the moment it ends, even after you stop sharing your screen." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Glyph は Ingress でドローンのクールダウンとバーンアウトしたポータルのリセットを読み取ります。長い場合は、画面共有を止めた後でも、終了した瞬間にリマインダーで知らせることができます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Glyph 会在 Ingress 中读取无人机的冷却和过热故障能量塔的重置时间。时间较长时，即使你已停止共享屏幕，也能在结束的那一刻提醒你。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Glyph 會在 Ingress 中讀取無人機的冷卻和過熱能量塔的重新啟動時間。時間較長時，即使你已停止分享螢幕，也能在結束的那一刻提醒你。"
+          }
+        }
+      }
+    },
+    "When the drone's cooldown or a burned-out portal's reset is long, an alarm or a notification can tell you the moment it ends, even after you stop sharing your screen. Off until you set it up." : {
+      "comment" : "What's New card for long cooldown reminders.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ドローンのクールダウンやバーンアウトしたポータルのリセットが長いときは、画面共有を止めた後でも、終了した瞬間にアラームや通知で知らせることができます。設定するまではオフです。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "无人机冷却或过热故障能量塔的重置较长时，即使你已停止共享屏幕，闹钟或通知也能在结束的那一刻提醒你。设置前保持关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "無人機冷卻或過熱能量塔的重新啟動較長時，即使你已停止分享螢幕，鬧鐘或通知也能在結束的那一刻提醒你。設定前保持關閉。"
           }
         }
       }

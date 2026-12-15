@@ -10,7 +10,10 @@ struct GearCounterCard: View {
     let now: Double
 
     var body: some View {
-        let statistics = HackStatistics(records: results.records, drops: results.drops, period: .today, now: Date())
+        let nowDate = Date()
+        let today = HackStatistics(records: results.records, drops: results.drops, period: .today, now: nowDate)
+        let all = HackStatistics(records: results.records, drops: results.drops, period: .all, now: nowDate)
+        let statistics = today.hasGear ? today : all
         let gear = snapshot.visibleGear(atUptime: now)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
@@ -23,12 +26,6 @@ struct GearCounterCard: View {
                     Text(verbatim: gear?.message(currentHackID: snapshot.hackID)
                          ?? snapshot.statusLine(atUptime: now))
                         .font(.title3.bold())
-                    Text(snapshot.liveness == .stopped
-                         ? LocalizedStringResource("Tap Start, then hack portals in Ingress. The items each hack drops are counted here.")
-                         : LocalizedStringResource("Keep the game's item panels in view after each hack."))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
@@ -37,7 +34,8 @@ struct GearCounterCard: View {
             }
             if statistics.hasGear {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Today").font(.caption.bold()).foregroundStyle(.secondary)
+                    Text(today.hasGear ? LocalizedStringResource("Today") : LocalizedStringResource("All"))
+                        .font(.caption.bold()).foregroundStyle(.secondary)
                     GearStrip(statistics: statistics)
                 }
             }

@@ -201,9 +201,7 @@ struct StatisticsParts: Codable, Equatable, Sendable {
             merge(length: part)
         }
         switch gear {
-        // The same test as the hack card's "N items recognized".
-        case .read(let reading):
-            add(reading, complete: reading.bothPanelsRead && reading.unidentifiedQuantity == 0)
+        case .read(let reading): add(reading, complete: reading.isComplete(asDrop: false))
         case .notRead: gearNotRead += 1
         case .none: gearNotKept += 1
         }
@@ -212,8 +210,7 @@ struct StatisticsParts: Codable, Equatable, Sendable {
     /// A drop group no Glyph hack claimed.
     mutating func addDrop(_ summary: GearDropSummary) {
         drops += 1
-        // No Bonus panel can be expected of a group no hack claimed.
-        add(summary, complete: summary.panelsReadInFull)
+        add(summary, complete: summary.isComplete(asDrop: true))
     }
 
     mutating func merge(_ other: StatisticsParts) {
@@ -290,4 +287,13 @@ struct StatisticsParts: Codable, Equatable, Sendable {
 struct StatisticsDay: Codable, Equatable, Sendable {
     let start: Date
     var parts = StatisticsParts()
+}
+
+extension GearDropSummary {
+    /// Complete on the hack card ("N items recognized") and in Statistics.
+    /// A hack's gear needs the drop read in full as the game showed it: both
+    /// panels, or the one Bonus panel titled under the portal's name. No
+    /// Bonus panel is expected of a drop no hack claimed, so it needs only
+    /// every panel shown read in full.
+    func isComplete(asDrop: Bool) -> Bool { asDrop ? panelsReadInFull : dropReadInFull }
 }

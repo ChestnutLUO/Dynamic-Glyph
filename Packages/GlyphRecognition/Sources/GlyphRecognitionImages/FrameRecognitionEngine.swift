@@ -65,13 +65,19 @@ public struct FrameAnalysisRequest: Sendable, Equatable {
     public var checksPortal: Bool
     /// Read the slot strip and the input timer from the top band.
     public var readsStrip: Bool
+    /// Populate `FrameAnalysis.topBand` during analysis. Callers that decode
+    /// the top band lazily only when the header reader inspects it pass false,
+    /// letting native NV12 slot/timer readers run with zero RGB conversion.
+    public var buildsTopBand: Bool
 
-    public init(assistsGlyphs: Bool, searchesArray: Bool, checksGear: Bool, checksPortal: Bool, readsStrip: Bool) {
+    public init(assistsGlyphs: Bool, searchesArray: Bool, checksGear: Bool, checksPortal: Bool, readsStrip: Bool,
+                buildsTopBand: Bool = true) {
         self.assistsGlyphs = assistsGlyphs
         self.searchesArray = searchesArray
         self.checksGear = checksGear
         self.checksPortal = checksPortal
         self.readsStrip = readsStrip
+        self.buildsTopBand = buildsTopBand
     }
 }
 
@@ -142,6 +148,14 @@ public protocol FrameRecognitionEngine: AnyObject {
     var sessionValidatedAt: Double? { get }
     /// `GlyphFrameSession.calibration`.
     var sessionCalibration: NodeArrayDetection? { get }
+    /// Decodes the packed RGB top band from capture planes on demand when
+    /// `analyze` ran with `buildsTopBand == false`. Engines that always build
+    /// the top band from an image return nil.
+    func topBand(_ planes: FramePlanes) -> FrameTopBand?
+}
+
+public extension FrameRecognitionEngine {
+    func topBand(_ planes: FramePlanes) -> FrameTopBand? { nil }
 }
 
 /// The Swift arm: the pipeline as shipped, step for step and in the same

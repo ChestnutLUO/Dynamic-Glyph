@@ -177,7 +177,7 @@ struct HeaderWindowMaskTests {
         #expect(lines.contains { $0.hasPrefix("masked hack") && $0.contains(" 4") })
         #expect(lines.allSatisfy { $0.count <= 42 }, "\(lines.filter { $0.count > 42 })")
         #expect(PowerMetric.headerMasked.allSatisfy { $0.label.count <= 11 && !PowerMetric.topLevel.contains($0) })
-        #expect(Array(PowerMetric.allCases.suffix(4).prefix(2)) == PowerMetric.headerMasked,
+        #expect(Array(PowerMetric.allCases.suffix(10).prefix(2)) == PowerMetric.headerMasked,
                 "Added after the cases before it, so their raw values keep their order")
     }
 }

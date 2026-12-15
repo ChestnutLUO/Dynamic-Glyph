@@ -138,6 +138,7 @@ final class StatisticsPageModel {
     private struct Key: Equatable {
         let revision: Int
         let keepsResults: Bool
+        let keeping: StatisticsHistory.Keeping
         let selection: StatisticsSelection
         /// The minute timeline's last tick.
         let tick: Date
@@ -161,15 +162,17 @@ final class StatisticsPageModel {
     func snapshot(of results: HackResults, selection: StatisticsSelection, tick: Date, now: Date = Date(),
                   calendar: Calendar = .current) -> Snapshot {
         snapshot(revision: results.revision, records: results.records, drops: results.drops,
-                 keepsResults: results.keepsResults, selection: selection, tick: tick, now: now, calendar: calendar)
+                 keepsResults: results.keepsResults, keeping: results.keeping, selection: selection, tick: tick,
+                 now: now, calendar: calendar)
     }
 
     /// `revision` must change whenever `records` or `drops` do.
     func snapshot(revision: Int, records: [HackResultRecord], drops: [GearDropRecord], keepsResults: Bool,
+                  keeping: StatisticsHistory.Keeping = StatisticsHistory.Keeping(),
                   selection: StatisticsSelection, tick: Date, now: Date = Date(),
                   calendar: Calendar = .current) -> Snapshot {
-        let key = Key(revision: revision, keepsResults: keepsResults, selection: selection, tick: tick,
-                      minute: Int((now.timeIntervalSinceReferenceDate / 60).rounded(.down)),
+        let key = Key(revision: revision, keepsResults: keepsResults, keeping: keeping, selection: selection,
+                      tick: tick, minute: Int((now.timeIntervalSinceReferenceDate / 60).rounded(.down)),
                       timeZone: calendar.timeZone)
         if let snapshot, key == self.key { return snapshot }
         if sortedRevision != revision {
@@ -177,8 +180,8 @@ final class StatisticsPageModel {
             sortedRevision = revision
             sorts += 1
         }
-        let history = StatisticsHistory(records: records, drops: drops, keepsResults: keepsResults, now: now,
-                                        calendar: calendar)
+        let history = StatisticsHistory(records: records, drops: drops, keepsResults: keepsResults,
+                                        keeping: keeping, now: now, calendar: calendar)
         let range = selection.range(now: now, oldest: history.oldest, calendar: calendar)
         let made = Snapshot(
             now: now, history: history, range: range,

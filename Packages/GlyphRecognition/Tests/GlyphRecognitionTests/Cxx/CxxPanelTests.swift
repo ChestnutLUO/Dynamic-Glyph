@@ -159,6 +159,18 @@ struct CxxPanelTests {
         #expect(found > 10 && lost > 10, "\(found) kept, \(lost) lost")
     }
 
+    @Test("An unwritten green edge column hides no Enlightened portal screen, as in PortalScreenDetector")
+    func portalFactionWithGreenEdgeColumn() throws {
+        for (bars, edgeColumn, expected) in [(true, true, GC_FACTION_ENLIGHTENED), (true, false, GC_FACTION_ENLIGHTENED),
+                                             (false, true, GC_FACTION_NONE)] {
+            let sample = try PortalLevelTests.scaledBroadcastBand(bars: bars, edgeColumn: edgeColumn)
+            let found = try LumaPanelFixtures.withColor(sample.band) {
+                gc_portal_faction($0, Int32(sample.frameHeight), Int32(sample.top))
+            }
+            #expect(found == expected, "bars \(bars), edge column \(edgeColumn)")
+        }
+    }
+
     @Test("Portal faction equals PortalScreenDetector on every fixture's band, as RGB and as padded BGRA")
     func portalFaction() throws {
         func code(_ faction: PortalFaction?) -> gc_faction {
@@ -316,5 +328,172 @@ struct CxxPanelTests {
         #expect(top == 0 && bottom == 0)
         gc_command_band(0, 0, &top, &bottom)
         #expect(top == 0 && bottom == 0)
+        let emptyNV12 = gc_frame_planes(base: nil, bytesPerRow: 0, chroma: nil, chromaBytesPerRow: 0,
+                                        width: 0, height: 0, bgra: false, videoRange: false)
+        #expect(!gc_gear_candidate_nv12(emptyNV12, &bounds))
+        #expect(gc_portal_faction_nv12(emptyNV12) == GC_FACTION_NONE)
+    }
+
+    @Test("Native NV12 gear and portal checks match gc_rgb_from_nv12 bit for bit in full and video range")
+    func nativeNV12PanelsMatchConvertedRGB() throws {
+        func makeNV12(from whole: ColorImage, videoRange: Bool)
+            -> (y: [UInt8], yStride: Int, cbcr: [UInt8], cStride: Int) {
+            let w = whole.width, h = whole.height
+            let yStride = w + 16
+            let cWidth = ((w + 1) / 2) * 2
+            let cStride = cWidth + 12
+            let cHeight = (h + 1) / 2
+            var yPlane = [UInt8](repeating: 0xAA, count: yStride * h)
+            var cbcrPlane = [UInt8](repeating: 0x55, count: cStride * cHeight)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let p = whole[x, y]
+                    let r = Double(p.red), g = Double(p.green), b = Double(p.blue)
+                    let yFull = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    let yVal = videoRange ? (16.0 + yFull * 219.0 / 255.0) : yFull
+                    yPlane[y * yStride + x] = UInt8(clamping: Int(yVal.rounded()))
+                }
+            }
+            for cy in 0..<cHeight {
+                let y = min(h - 1, cy * 2)
+                for cx in 0..<((w + 1) / 2) {
+                    let x = min(w - 1, cx * 2)
+                    let p = whole[x, y]
+                    let r = Double(p.red), g = Double(p.green), b = Double(p.blue)
+                    let cbFull = 128.0 - 0.114572 * r - 0.385428 * g + 0.5 * b
+                    let crFull = 128.0 + 0.5 * r - 0.454153 * g - 0.045847 * b
+                    let cb = videoRange ? (128.0 + (cbFull - 128.0) * 224.0 / 255.0) : cbFull
+                    let cr = videoRange ? (128.0 + (crFull - 128.0) * 224.0 / 255.0) : crFull
+                    cbcrPlane[cy * cStride + cx * 2] = UInt8(clamping: Int(cb.rounded()))
+                    cbcrPlane[cy * cStride + cx * 2 + 1] = UInt8(clamping: Int(cr.rounded()))
+                }
+            }
+            return (yPlane, yStride, cbcrPlane, cStride)
+        }
+
+        var gearPositives = 0
+        var portalFactions: Set<UInt32> = []
+        for fixture in try LumaPanelFixtures.all() where fixture.image.height > fixture.image.width {
+            let w = fixture.image.width, h = fixture.image.height
+            let whole = try Self.colorBand(fixture.image, rows: 0..<h)
+            for videoRange in [false, true] {
+                let nv12 = makeNV12(from: whole, videoRange: videoRange)
+                var gearTop: Int32 = 0, gearBottom: Int32 = 0
+                gc_gear_band(Int32(h), &gearTop, &gearBottom)
+                var portalTop: Int32 = 0, portalBottom: Int32 = 0
+                gc_portal_band(Int32(h), &portalTop, &portalBottom)
+                let label = "\(fixture.folder)/\(fixture.name) videoRange=\(videoRange)"
+
+                nv12.y.withUnsafeBufferPointer { yBuf in
+                    nv12.cbcr.withUnsafeBufferPointer { cBuf in
+                        let planes = gc_frame_planes(
+                            base: yBuf.baseAddress, bytesPerRow: Int32(nv12.yStride),
+                            chroma: cBuf.baseAddress, chromaBytesPerRow: Int32(nv12.cStride),
+                            width: Int32(w), height: Int32(h), bgra: false, videoRange: videoRange)
+
+                        var gearRGB = [UInt8](repeating: 0, count: w * Int(gearBottom - gearTop) * 3)
+                        gc_rgb_from_nv12(yBuf.baseAddress, Int32(nv12.yStride), cBuf.baseAddress,
+                                         Int32(nv12.cStride), Int32(w), Int32(h), gearTop, gearBottom - gearTop,
+                                         videoRange, &gearRGB)
+                        var oracleBounds = gc_panel_bounds()
+                        let oracleGear = gearRGB.withUnsafeBufferPointer { rgb in
+                            gc_gear_candidate(
+                                gc_color_image(data: rgb.baseAddress, width: Int32(w), height: gearBottom - gearTop,
+                                               bytesPerRow: Int32(w * 3), bytesPerPixel: 3, redOffset: 0,
+                                               greenOffset: 1, blueOffset: 2),
+                                Int32(h), gearTop, &oracleBounds)
+                        }
+                        var nativeBounds = gc_panel_bounds()
+                        let nativeGear = gc_gear_candidate_nv12(planes, &nativeBounds)
+                        #expect(nativeGear == oracleGear, "\(label) gear match")
+                        if oracleGear, nativeGear {
+                            #expect(nativeBounds.top == oracleBounds.top && nativeBounds.bottom == oracleBounds.bottom,
+                                    "\(label) gear bounds")
+                            if !videoRange { gearPositives += 1 }
+                        }
+
+                        var portalRGB = [UInt8](repeating: 0, count: w * Int(portalBottom - portalTop) * 3)
+                        gc_rgb_from_nv12(yBuf.baseAddress, Int32(nv12.yStride), cBuf.baseAddress,
+                                         Int32(nv12.cStride), Int32(w), Int32(h), portalTop, portalBottom - portalTop,
+                                         videoRange, &portalRGB)
+                        let oracleFaction = portalRGB.withUnsafeBufferPointer { rgb in
+                            gc_portal_faction(
+                                gc_color_image(data: rgb.baseAddress, width: Int32(w), height: portalBottom - portalTop,
+                                               bytesPerRow: Int32(w * 3), bytesPerPixel: 3, redOffset: 0,
+                                               greenOffset: 1, blueOffset: 2),
+                                Int32(h), portalTop)
+                        }
+                        let nativeFaction = gc_portal_faction_nv12(planes)
+                        #expect(nativeFaction == oracleFaction, "\(label) portal faction")
+                        if !videoRange, nativeFaction != GC_FACTION_NONE { portalFactions.insert(nativeFaction.rawValue) }
+                    }
+                }
+            }
+        }
+        #expect(gearPositives >= 4, "expected gear panels in NV12 fixtures: \(gearPositives)")
+        #expect(portalFactions.count >= 2, "expected multiple portal factions in NV12 fixtures: \(portalFactions)")
+    }
+
+    @Test("Native NV12 portal NEON skip matches converted RGB at chroma/luma boundaries and odd columns")
+    func nativeNV12PortalBoundaryEquivalence() {
+        // Test widths with both odd (562 -> firstColumn=5) and even (603 -> firstColumn=6) left margins,
+        // full and video range, and all three factions right near the NEON skip boundary.
+        let sizes: [(Int, Int)] = [(562, 1220), (603, 1311)]
+        let samples: [(label: String, y: UInt8, cb: UInt8, cr: UInt8)] = [
+            ("dark-neutral", 24, 128, 128),
+            ("bright-neutral", 210, 133, 123),
+            ("dark-tinted", 48, 146, 110),
+            ("resistance", 110, 175, 105),
+            ("enlightened", 110, 90, 95),
+            ("machina", 85, 100, 195),
+        ]
+        for (w, h) in sizes {
+            let yStride = w + 16
+            let cStride = ((w + 1) / 2) * 2 + 16
+            let cHeight = (h + 1) / 2
+            var portalTop: Int32 = 0, portalBottom: Int32 = 0
+            gc_portal_band(Int32(h), &portalTop, &portalBottom)
+            let barH = Int(Double(h) * 0.045)
+            for videoRange in [false, true] {
+                for sample in samples {
+                    var yPlane = [UInt8](repeating: 20, count: yStride * h)
+                    var cPlane = [UInt8](repeating: 128, count: cStride * cHeight)
+                    // Draw 3 paired bars on left and right strips, plus single-column boundary hits.
+                    for barIdx in 0..<3 {
+                        let y0 = Int(portalTop) + 20 + barIdx * (barH + 25)
+                        for y in y0..<(y0 + barH) {
+                            for x in [Int(Double(w) * 0.01), Int(Double(w) * 0.05), Int(Double(w) * 0.94),
+                                      Int(Double(w) * 0.985)] {
+                                yPlane[y * yStride + x] = sample.y
+                                cPlane[(y >> 1) * cStride + (x >> 1) * 2] = sample.cb
+                                cPlane[(y >> 1) * cStride + (x >> 1) * 2 + 1] = sample.cr
+                            }
+                        }
+                    }
+                    yPlane.withUnsafeBufferPointer { yBuf in
+                        cPlane.withUnsafeBufferPointer { cBuf in
+                            let planes = gc_frame_planes(
+                                base: yBuf.baseAddress, bytesPerRow: Int32(yStride),
+                                chroma: cBuf.baseAddress, chromaBytesPerRow: Int32(cStride),
+                                width: Int32(w), height: Int32(h), bgra: false, videoRange: videoRange)
+                            let native = gc_portal_faction_nv12(planes)
+                            var rgb = [UInt8](repeating: 0, count: w * Int(portalBottom - portalTop) * 3)
+                            gc_rgb_from_nv12(yBuf.baseAddress, Int32(yStride), cBuf.baseAddress, Int32(cStride),
+                                             Int32(w), Int32(h), portalTop, portalBottom - portalTop,
+                                             videoRange, &rgb)
+                            let oracle = rgb.withUnsafeBufferPointer { buf in
+                                gc_portal_faction(
+                                    gc_color_image(data: buf.baseAddress, width: Int32(w),
+                                                   height: portalBottom - portalTop, bytesPerRow: Int32(w * 3),
+                                                   bytesPerPixel: 3, redOffset: 0, greenOffset: 1, blueOffset: 2),
+                                    Int32(h), portalTop)
+                            }
+                            #expect(native == oracle,
+                                    "\(sample.label) \(w)x\(h) video=\(videoRange): \(native) vs \(oracle)")
+                        }
+                    }
+                }
+            }
+        }
     }
 }

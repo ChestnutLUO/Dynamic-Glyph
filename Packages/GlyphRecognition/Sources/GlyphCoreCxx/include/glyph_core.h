@@ -417,6 +417,32 @@ int32_t gc_region_max_luma(gc_frame_planes frame, int32_t left, int32_t top, int
  *  `gc_region_max_luma`. */
 int32_t gc_region_yellow_count(gc_frame_planes frame, int32_t left, int32_t top, int32_t width, int32_t height);
 
+/* ------------------------------------------------------------------------ */
+/* 6. Native NV12 panel detectors (zero full-band RGB conversion).         */
+/*    Evaluate only the sampled coordinates directly from the               */
+/*    Y and CbCr planes with the exact BT.709 16.16 fixed-point formula of  */
+/*    `gc_rgb_from_nv12`, so results are bit-exact with converting the band */
+/*    and calling `gc_gear_candidate` / `gc_portal_faction`.                */
+
+/** Native NV12 equivalent of `gc_rgb_from_nv12` + `gc_gear_candidate`. */
+bool gc_gear_candidate_nv12(gc_frame_planes frame, gc_panel_bounds *out);
+
+/** Native NV12 equivalent of `gc_rgb_from_nv12` + `gc_portal_faction`. */
+gc_faction gc_portal_faction_nv12(gc_frame_planes frame);
+
+/* ------------------------------------------------------------------------ */
+/* 7. Native NV12 slot strip and timer bar readers (zero top-band RGB       */
+/*    conversion). Evaluate only the strip and timer                        */
+/*    rows directly from the Y and CbCr planes with the exact BT.709 16.16  */
+/*    fixed-point formula of `gc_rgb_from_nv12`, matching `gc_rgb_from_nv12` */
+/*    followed by `gc_slot_strip_read` / `gc_timer_bar` bit for bit.        */
+
+/** Native NV12 equivalent of `gc_rgb_from_nv12` + `gc_slot_strip_read`. */
+void gc_slot_strip_read_nv12(gc_frame_planes frame, const gc_layout *layout, gc_slot_reading *out);
+
+/** Native NV12 equivalent of `gc_rgb_from_nv12` + `gc_timer_bar`. */
+bool gc_timer_bar_nv12(gc_frame_planes frame, const gc_layout *layout);
+
 #ifdef __cplusplus
 }
 #endif

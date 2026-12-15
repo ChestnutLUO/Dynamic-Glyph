@@ -83,6 +83,25 @@ public enum DroneFooterProbe {
         return Candidate(yellow: yellow, signature: signature)
     }
 
+    /// Whether `pixels` (`textRect`'s region) may show the drone footer's
+    /// label: as much yellow as `candidate` asks for, within the middle 60%
+    /// of the region's columns (32 to 68% of the frame's width), where every
+    /// language's label sits. Yellow elsewhere doesn't count against it. The
+    /// drone's own yellow marker can sit beside the label, inside the region,
+    /// and `candidate` then refuses the label as off-centre (the drone
+    /// recording from 2.3 s on). Not a drone verdict: the drone view watch
+    /// takes it as a sighting, and a footer read decides.
+    public static func showsLabel(_ pixels: ColorImage) -> Bool {
+        let w = pixels.width, h = pixels.height
+        let left = w / 5, right = w - w / 5
+        var yellow = 0
+        for y in 0..<h {
+            for x in left..<right where isYellow(pixels[x, y]) { yellow += 1 }
+        }
+        // A solid yellow block is not lettering.
+        return yellow * 9 > w * 5 && yellow * 5 <= (right - left) * h * 3
+    }
+
     /// The same footer's pixels as a read already confirmed.
     public static func matches(_ signature: [UInt8], _ known: [UInt8]) -> Bool {
         signature.count == known.count

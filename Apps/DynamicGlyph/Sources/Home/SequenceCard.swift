@@ -21,10 +21,12 @@ struct SequenceCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(snapshot.statusLine(atUptime: now))
                         .font(.title3.bold())
-                    Text(hint(status))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let warning = warningHint(status) {
+                        Text(warning)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             if !styles.isEmpty {
@@ -77,19 +79,20 @@ struct SequenceCard: View {
         }
     }
 
-    private func hint(_ status: DisplayStatus) -> LocalizedStringResource {
+    private func warningHint(_ status: DisplayStatus) -> LocalizedStringResource? {
         switch status {
-        case .stopped: return "Tap Start, then open a Glyph hack in Ingress."
-        case .waiting: return "Start a Glyph hack. The sequence is picked up automatically."
-        case .collecting: return "Keep watching. Each Glyph is saved as the game shows it."
-        case .yourTurn: return "Draw them in order. The highlighted slot is the one you're on."
-        case .complete: return "All done. Start the next hack whenever you're ready."
-        case .inferred: return "The slot row was hidden, so the order is a best guess."
-        case .provisional: return "Starting up…"
-        case .stale: return "The screen feed paused. If it doesn't come back, stop and start again."
-        case .obstructed: return "Something is covering the slot row. Move the floating window or wait for the banner to go."
-        case .conflicted: return "The number of slots changed during the hack. Check before you draw."
-        case .unknownPhase: return "Keep the Glyph screen visible so the app can follow along."
+        case .stopped, .waiting, .collecting, .yourTurn, .complete, .provisional:
+            return nil
+        case .inferred:
+            return "The slot row was hidden, so the order is a best guess."
+        case .stale:
+            return "The screen feed paused. If it doesn't come back, stop and start again."
+        case .obstructed:
+            return "Something is covering the slot row. Move the floating window or wait for the banner to go."
+        case .conflicted:
+            return "The number of slots changed during the hack. Check before you draw."
+        case .unknownPhase:
+            return "Keep the Glyph screen visible so the app can follow along."
         }
     }
 }

@@ -191,7 +191,7 @@ struct GearNewPanelScheduleTests {
         #expect(frame(&schedule, at: 2.0, Self.slide[1]).request == nil, "still a second apart")
     }
 
-    @Test("Callers that never call the check get the old schedule; with it, only a new panel's first read moves")
+    @Test("Callers that never call the check wait the usual interval for the next panel; with it, a new panel is read at once")
     func withoutTheCheck() {
         func reads(observing: Bool) -> [Int] {
             var schedule = GameTextSchedule(), out: [Int] = []
@@ -208,11 +208,12 @@ struct GearNewPanelScheduleTests {
             return out
         }
         let old = reads(observing: false)
-        #expect(old == [0, 2, 4, 6, 8, 10, 14, 16, 18, 20, 22, 24, 26, 28], "\(old)")
+        // Each panel's second read comes 0.1 s after its first, with or without the check.
+        #expect(old == [0, 1, 3, 5, 7, 9, 11, 15, 16, 18, 20, 22, 24, 26, 28], "\(old)")
         // Observed, the panel sliding in at 1.3 s after a frame without one
         // is new: it is read at once, not 0.4 s after the last read.
         let new = reads(observing: true)
-        #expect(new == [0, 2, 4, 6, 8, 10, 13, 15, 17, 19, 21, 23, 25, 27, 29], "\(new)")
+        #expect(new == [0, 1, 3, 5, 7, 9, 11, 13, 14, 16, 18, 20, 22, 24, 26, 28], "\(new)")
     }
 
     @Test("Header reads are not starved: a flickering candidate leaves them as many as before")

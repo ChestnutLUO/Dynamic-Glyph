@@ -434,6 +434,19 @@ struct GearDropScreenReaderTests {
         #expect(reader.rowPositions(in: [], bounds: bounds).isEmpty)
     }
 
+    @Test("A map countdown alone in a row makes no physical row to reread")
+    func countdownRow() {
+        let reader = GearDropScreenReader()
+        let bounds = GearDropRecognitionTests.countdownBounds
+        // Without the fifth item, the countdown is the third row's only line.
+        let lines = GearDropRecognitionTests.countdownPanelLines().dropLast()
+        #expect(reader.rowPositions(in: Array(lines) + [GearDropRecognitionTests.countdownLine()], bounds: bounds)
+                    == [0, 1, 2, 3])
+        #expect(reader.rowPositions(in: GearDropRecognitionTests.countdownPanelLines()
+                                        + [GearDropRecognitionTests.countdownLine()], bounds: bounds)
+                    == [0, 1, 2, 3, 4, 5])
+    }
+
     @Test("A quantity crop cannot invent a missing level or borrow another item's level")
     func isolatedRowPreservesIdentity() throws {
         let frame = try image("red-resonator-quantity")

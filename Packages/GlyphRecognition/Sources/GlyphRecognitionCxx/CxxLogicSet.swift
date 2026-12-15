@@ -31,6 +31,7 @@ public func makeCxxLogicSet(table: GlyphTable?, sequenceTable: SequenceTable?, s
                                               onChange: onLanguageFound),
         commandNoticeCapture: CxxCommandNoticeCapture(),
         portalObserver: CxxPortalLevelObserver(),
+        countdownTracker: CxxHackCountdownTracker(),
         // Made per call, as the Swift values are: the C++ handles keep their
         // output between calls, so one is never shared across reads.
         textMatcher: { CxxGameText($0) },

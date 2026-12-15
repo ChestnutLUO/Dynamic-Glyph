@@ -13,6 +13,9 @@
 #include <cstring>
 #include <new>
 #include <vector>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #ifdef __clang__
 #pragma clang fp contract(off)
@@ -161,6 +164,97 @@ void clearObservation(gc_observation *out, gc_observation_state state) {
     out->state = state;
 }
 
+struct FitCache {
+    bool valid = false;
+    gc_fit fit{};
+    int32_t bytesPerRow = 0;
+    Point positions[GC_NODE_COUNT];
+    int32_t sampleOffsets[GC_MAX_ELEMENTARY_EDGES][GC_EDGE_SAMPLES][5];
+    struct EdgeGeom {
+        double ax, ay, dx, dy, lenSq;
+    };
+    EdgeGeom edgeGeom[GC_MAX_ELEMENTARY_EDGES];
+    int32_t minX = 0, maxX = -1, minY = 0, maxY = -1;
+    int32_t boxWidth = 0;
+    std::vector<uint8_t> validInk;
+
+    bool matches(const gc_fit &other, int32_t rowStride) const {
+        return valid && bytesPerRow == rowStride && fit.imageWidth == other.imageWidth &&
+               fit.imageHeight == other.imageHeight && fit.originX == other.originX && fit.originY == other.originY &&
+               fit.sizeX == other.sizeX && fit.sizeY == other.sizeY && fit.nodeRadius == other.nodeRadius;
+    }
+
+    void build(const gc_fit &newFit, int32_t rowStride) {
+        valid = true;
+        fit = newFit;
+        bytesPerRow = rowStride;
+        const int32_t w = newFit.imageWidth, h = newFit.imageHeight;
+
+        for (int n = 0; n < GC_NODE_COUNT; ++n) {
+            positions[n] =
+                Point{newFit.originX + kCanonicalX[n] * newFit.sizeX, newFit.originY + kCanonicalY[n] * newFit.sizeY};
+        }
+
+        const auto offsetFor = [&](double x, double y) -> int32_t {
+            const double rx = std::round(x), ry = std::round(y);
+            if (!(rx >= 0) || !(ry >= 0) || !(rx < w) || !(ry < h)) return -1;
+            return static_cast<int32_t>(ry) * rowStride + static_cast<int32_t>(rx);
+        };
+
+        const ElementaryEdges &table = elementary();
+        const double halfWidth = std::max(1.0, newFit.sizeX * 0.006);
+        const double bgOffset = halfWidth * 4 + newFit.nodeRadius * 0.2;
+        for (int32_t e = 0; e < table.count; ++e) {
+            const Point from = positions[table.edges[e].lower], to = positions[table.edges[e].upper];
+            const double deltaX = to.x - from.x, deltaY = to.y - from.y;
+            const double lenSq = deltaX * deltaX + deltaY * deltaY;
+            edgeGeom[e] = EdgeGeom{from.x, from.y, deltaX, deltaY, lenSq};
+            const double length = std::sqrt(lenSq);
+            const double directionX = deltaX / length, directionY = deltaY / length;
+            const double normalX = -directionY, normalY = directionX;
+            const double trim = std::min(length * 0.3, newFit.nodeRadius * 1.9);
+            for (int index = 0; index < GC_EDGE_SAMPLES; ++index) {
+                const double distance = trim + (length - 2 * trim) * (static_cast<double>(index) + 0.5) / 24;
+                const double pointX = from.x + directionX * distance, pointY = from.y + directionY * distance;
+                sampleOffsets[e][index][0] = offsetFor(pointX + normalX * (-1.0 * halfWidth),
+                                                       pointY + normalY * (-1.0 * halfWidth));
+                sampleOffsets[e][index][1] = offsetFor(pointX + normalX * (0.0 * halfWidth),
+                                                       pointY + normalY * (0.0 * halfWidth));
+                sampleOffsets[e][index][2] = offsetFor(pointX + normalX * (1.0 * halfWidth),
+                                                       pointY + normalY * (1.0 * halfWidth));
+                sampleOffsets[e][index][3] = offsetFor(pointX + normalX * bgOffset, pointY + normalY * bgOffset);
+                sampleOffsets[e][index][4] = offsetFor(pointX - normalX * bgOffset, pointY - normalY * bgOffset);
+            }
+        }
+
+        const double maskRadiusSquared = newFit.nodeRadius * newFit.nodeRadius * 3.61;
+        Point hull[GC_NODE_COUNT];
+        const int hullCount = convexHull(positions, GC_NODE_COUNT, hull);
+        const double glowMargin = std::max(2.0, newFit.sizeX * 0.015);
+        const double lastX = static_cast<double>(w - 1), lastY = static_cast<double>(h - 1);
+        minX = static_cast<int32_t>(std::min(lastX, std::max(0.0, newFit.originX)));
+        maxX = static_cast<int32_t>(std::min(lastX, std::max(0.0, newFit.originX + newFit.sizeX)));
+        minY = static_cast<int32_t>(std::min(lastY, std::max(0.0, newFit.originY)));
+        maxY = static_cast<int32_t>(std::min(lastY, std::max(0.0, newFit.originY + newFit.sizeY)));
+        boxWidth = maxX >= minX ? maxX - minX + 1 : 0;
+        const int32_t boxHeight = maxY >= minY ? maxY - minY + 1 : 0;
+        validInk.assign(static_cast<size_t>(boxWidth) * static_cast<size_t>(boxHeight), 0);
+        for (int32_t y = minY; y <= maxY; ++y) {
+            uint8_t *mRow = validInk.data() + static_cast<size_t>(y - minY) * static_cast<size_t>(boxWidth);
+            for (int32_t x = minX; x <= maxX; ++x) {
+                const Point point{static_cast<double>(x), static_cast<double>(y)};
+                if (!isWithin(glowMargin, hull, hullCount, point)) continue;
+                bool onRing = false;
+                for (int n = 0; n < GC_NODE_COUNT && !onRing; ++n) {
+                    const double dx = point.x - positions[n].x, dy = point.y - positions[n].y;
+                    onRing = dx * dx + dy * dy <= maskRadiusSquared;
+                }
+                if (!onRing) mRow[x - minX] = 0xFF;
+            }
+        }
+    }
+};
+
 } // namespace
 
 struct gc_session {
@@ -168,6 +262,8 @@ struct gc_session {
     int32_t maxEdgeDistance = 0;
     gc_hunt_options hunt = gc_hunt_options_default();
     glyphcore::ArrayHunter hunter;
+    /* Precomputed geometry and ink mask for the current calibration fit. */
+    FitCache fitCache;
     /* The returned observation's ink, and the hunt candidate's; swapped when
      * the candidate is adopted. */
     std::vector<int32_t> ink;
@@ -195,7 +291,7 @@ struct gc_session {
 namespace {
 
 /* GlyphFrameRecognizer.observe(_:calibration:) followed by classify. */
-void observeWithFit(const gc_session &session, const gc_gray_image &image, const gc_fit &fit, gc_observation *out,
+void observeWithFit(gc_session &session, const gc_gray_image &image, const gc_fit &fit, gc_observation *out,
                     std::vector<int32_t> &ink) {
     ink.clear();
     if (image.data == nullptr || image.width <= 0 || image.height <= 0 || fit.imageWidth != image.width ||
@@ -208,66 +304,63 @@ void observeWithFit(const gc_session &session, const gc_gray_image &image, const
     out->hasCalibration = true;
     out->calibration = fit;
 
-    Point positions[GC_NODE_COUNT];
-    for (int n = 0; n < GC_NODE_COUNT; ++n) {
-        positions[n] = Point{fit.originX + kCanonicalX[n] * fit.sizeX, fit.originY + kCanonicalY[n] * fit.sizeY};
+    if (!session.fitCache.matches(fit, image.bytesPerRow)) {
+        session.fitCache.build(fit, image.bytesPerRow);
     }
+    const FitCache &cache = session.fitCache;
     const ElementaryEdges &table = elementary();
-    const double halfWidth = std::max(1.0, fit.sizeX * 0.006);
+    const uint8_t *data = image.data;
     out->edgeCount = table.count;
     uint64_t present = 0;
     for (int32_t e = 0; e < table.count; ++e) {
-        const Point from = positions[table.edges[e].lower], to = positions[table.edges[e].upper];
-        const double deltaX = to.x - from.x, deltaY = to.y - from.y;
-        const double length = std::sqrt(deltaX * deltaX + deltaY * deltaY);
-        const double directionX = deltaX / length, directionY = deltaY / length;
-        const double normalX = -directionY, normalY = directionX;
-        const double trim = std::min(length * 0.3, fit.nodeRadius * 1.9);
         int32_t supporting = 0;
         for (int index = 0; index < GC_EDGE_SAMPLES; ++index) {
-            const double distance = trim + (length - 2 * trim) * (static_cast<double>(index) + 0.5) / 24;
-            const double pointX = from.x + directionX * distance, pointY = from.y + directionY * distance;
-            double center = -INFINITY;
-            for (double k = -1.0; k <= 1.0; k += 1.0) {
-                const double value = glyphcore::sampleLuma(image, pointX + normalX * (k * halfWidth),
-                                                           pointY + normalY * (k * halfWidth));
-                if (value > center) center = value;
-            }
-            const double offset = halfWidth * 4 + fit.nodeRadius * 0.2;
-            const double background = (glyphcore::sampleLuma(image, pointX + normalX * offset, pointY + normalY * offset) +
-                                       glyphcore::sampleLuma(image, pointX - normalX * offset, pointY - normalY * offset)) /
-                                      2;
+            const int32_t *offs = cache.sampleOffsets[e][index];
+            const int v0 = offs[0] >= 0 ? data[offs[0]] : 0;
+            const int v1 = offs[1] >= 0 ? data[offs[1]] : 0;
+            const int v2 = offs[2] >= 0 ? data[offs[2]] : 0;
+            const int center = std::max(v0, std::max(v1, v2));
             double sample = 0;
-            if (center >= 60) sample = std::min(1.0, std::max(0.0, (center - background) / 128));
+            if (center >= 60) {
+                const int b0 = offs[3] >= 0 ? data[offs[3]] : 0;
+                const int b1 = offs[4] >= 0 ? data[offs[4]] : 0;
+                const double background = static_cast<double>(b0 + b1) / 2;
+                sample = std::min(1.0, std::max(0.0, (static_cast<double>(center) - background) / 128));
+                if (sample >= 0.18) ++supporting;
+            }
             out->samples[e][index] = sample;
-            if (sample >= 0.18) ++supporting;
         }
         const double coverage = static_cast<double>(supporting) / static_cast<double>(GC_EDGE_SAMPLES);
         if (coverage >= 0.8) present |= uint64_t{1} << e;
     }
 
     // Ink inside the array's box, away from the node rings and their glow,
-    // and no further than the glow margin outside the hexagon of outer nodes.
-    const double maskRadiusSquared = fit.nodeRadius * fit.nodeRadius * 3.61;
-    Point hull[GC_NODE_COUNT];
-    const int hullCount = convexHull(positions, GC_NODE_COUNT, hull);
-    const double glowMargin = std::max(2.0, fit.sizeX * 0.015);
-    const double lastX = static_cast<double>(image.width - 1), lastY = static_cast<double>(image.height - 1);
-    const int32_t minX = static_cast<int32_t>(std::min(lastX, std::max(0.0, fit.originX)));
-    const int32_t maxX = static_cast<int32_t>(std::min(lastX, std::max(0.0, fit.originX + fit.sizeX)));
-    const int32_t minY = static_cast<int32_t>(std::min(lastY, std::max(0.0, fit.originY)));
-    const int32_t maxY = static_cast<int32_t>(std::min(lastY, std::max(0.0, fit.originY + fit.sizeY)));
+    // using the precomputed static validity mask.
+    const int32_t minX = cache.minX, maxX = cache.maxX, minY = cache.minY, maxY = cache.maxY;
+    const int32_t boxWidth = cache.boxWidth;
+    const int32_t stride = image.bytesPerRow;
+    const int32_t imgW = image.width;
+#if defined(__aarch64__)
+    const uint8x16_t v80 = vdupq_n_u8(80);
+#endif
     for (int32_t y = minY; y <= maxY; ++y) {
-        for (int32_t x = minX; x <= maxX; ++x) {
-            if (glyphcore::pixelAt(image, x, y) < 80) continue;
-            const Point point{static_cast<double>(x), static_cast<double>(y)};
-            if (!isWithin(glowMargin, hull, hullCount, point)) continue;
-            bool onRing = false;
-            for (int n = 0; n < GC_NODE_COUNT && !onRing; ++n) {
-                const double dx = point.x - positions[n].x, dy = point.y - positions[n].y;
-                onRing = dx * dx + dy * dy <= maskRadiusSquared;
+        const uint8_t *row = data + static_cast<size_t>(y) * static_cast<size_t>(stride) + minX;
+        const uint8_t *mRow = cache.validInk.data() + static_cast<size_t>(y - minY) * static_cast<size_t>(boxWidth);
+        const int32_t rowBase = y * imgW + minX;
+        int32_t bx = 0;
+#if defined(__aarch64__)
+        for (; bx + 16 <= boxWidth; bx += 16) {
+            const uint8x16_t hits = vandq_u8(vcgeq_u8(vld1q_u8(row + bx), v80), vld1q_u8(mRow + bx));
+            if (vmaxvq_u8(hits) == 0) continue;
+            uint8_t lane[16];
+            vst1q_u8(lane, hits);
+            for (int k = 0; k < 16; ++k) {
+                if (lane[k]) ink.push_back(rowBase + bx + k);
             }
-            if (!onRing) ink.push_back(y * image.width + x);
+        }
+#endif
+        for (; bx < boxWidth; ++bx) {
+            if (row[bx] >= 80 && mRow[bx]) ink.push_back(rowBase + bx);
         }
     }
 
@@ -291,31 +384,32 @@ void observeWithFit(const gc_session &session, const gc_gray_image &image, const
         }
     }
     // Measure actual spatial support of the present edges, not an area estimate.
-    struct Segment {
-        Point a;
-        Point b;
-    };
-    Segment segments[GC_MAX_ELEMENTARY_EDGES];
-    int segmentCount = 0;
-    for (int32_t e = 0; e < table.count; ++e) {
-        if ((present >> e) & 1u) segments[segmentCount++] = Segment{positions[table.edges[e].lower], positions[table.edges[e].upper]};
-    }
-    const double inkRadius = std::max(2.0, fit.sizeX * 0.015);
-    int32_t unexplained = 0;
-    for (const int32_t index : ink) {
-        const Point point{static_cast<double>(index % fit.imageWidth), static_cast<double>(index / fit.imageWidth)};
-        bool explained = false;
-        for (int s = 0; s < segmentCount && !explained; ++s) {
-            const double dx = segments[s].b.x - segments[s].a.x, dy = segments[s].b.y - segments[s].a.y;
-            const double t = std::min(1.0, std::max(0.0, ((point.x - segments[s].a.x) * dx + (point.y - segments[s].a.y) * dy) /
-                                                             (dx * dx + dy * dy)));
-            const double distanceX = point.x - (segments[s].a.x + t * dx);
-            const double distanceY = point.y - (segments[s].a.y + t * dy);
-            explained = distanceX * distanceX + distanceY * distanceY <= inkRadius * inkRadius;
-        }
-        if (!explained) ++unexplained;
-    }
     const int32_t inkCount = static_cast<int32_t>(ink.size());
+    int32_t unexplained = 0;
+    if (noEdges) {
+        unexplained = inkCount;
+    } else if (inkCount > 0) {
+        FitCache::EdgeGeom segments[GC_MAX_ELEMENTARY_EDGES];
+        int segmentCount = 0;
+        for (int32_t e = 0; e < table.count; ++e) {
+            if ((present >> e) & 1u) segments[segmentCount++] = cache.edgeGeom[e];
+        }
+        const double inkRadius = std::max(2.0, fit.sizeX * 0.015);
+        const double inkRadiusSq = inkRadius * inkRadius;
+        for (const int32_t index : ink) {
+            const Point point{static_cast<double>(index % fit.imageWidth), static_cast<double>(index / fit.imageWidth)};
+            bool explained = false;
+            for (int s = 0; s < segmentCount && !explained; ++s) {
+                const auto &seg = segments[s];
+                const double t =
+                    std::min(1.0, std::max(0.0, ((point.x - seg.ax) * seg.dx + (point.y - seg.ay) * seg.dy) / seg.lenSq));
+                const double distanceX = point.x - (seg.ax + t * seg.dx);
+                const double distanceY = point.y - (seg.ay + t * seg.dy);
+                explained = distanceX * distanceX + distanceY * distanceY <= inkRadiusSq;
+            }
+            if (!explained) ++unexplained;
+        }
+    }
     const bool excessiveInk = unexplained > std::max<int32_t>(24, static_cast<int32_t>(static_cast<double>(inkCount) * 0.35));
     gc_observation_state state;
     if (exactCount > 0 && excessiveInk) {

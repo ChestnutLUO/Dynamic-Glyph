@@ -36,7 +36,7 @@ struct GearPanelPaceTests {
             }
         }
         let first = reads.filter { $0 < 1.2 }
-        #expect(first.count == 6, "every 0.2 s on the panel: \(first)")
+        #expect(first.count == 7, "0.1 s to the second read, then every 0.2 s on the panel: \(first)")
         #expect(zip(first.dropFirst(), first).allSatisfy { $0 - $1 < 0.3 })
         let banner = reads.filter { $0 >= 1.5 }
         #expect(banner.count >= 2)
@@ -46,7 +46,7 @@ struct GearPanelPaceTests {
         #expect(!schedule.readsGearPanel)
     }
 
-    @Test("Without a panel pace the constrained lane reads a panel every 0.4 s, as before")
+    @Test("Without a panel pace the constrained lane reads a panel every 0.4 s after its second read")
     func unpacedIsUnchanged() {
         var schedule = GameTextSchedule()
         var reads: [Double] = []
@@ -56,7 +56,9 @@ struct GearPanelPaceTests {
                 reads.append(time); schedule.finish(request, panelPresent: true)
             }
         }
-        #expect(zip(reads.dropFirst(), reads).allSatisfy { $0 - $1 >= Self.constrainedGear - 0.002 }, "\(reads)")
+        #expect(reads.count >= 3 && reads[1] - reads[0] < 0.15, "\(reads)")
+        let later = Array(reads.dropFirst())
+        #expect(zip(later.dropFirst(), later).allSatisfy { $0 - $1 >= Self.constrainedGear - 0.002 }, "\(reads)")
     }
 
     @Test("A panel that leaves while its read runs lends nothing to the next panel")
@@ -160,8 +162,9 @@ struct GearPanelPaceTests {
                      Self.entry(1, 2, "Resonator", level: 7, 3, red: false)]
         let panels = [Shown(stage: .portal, from: 0, until: 0.3, entries: portal),
                       Shown(stage: .bonus, from: 0.3, until: 2.5, entries: bonus)]
-        let before = replay(panels, start: 0, end: 3, paced: false)
-        #expect(portalPanel(before.groups)?.entries.isEmpty == true, "the reported loss")
+        // Without the panel pace the second read, 0.1 s after the first, keeps them too.
+        let unpaced = replay(panels, start: 0, end: 3, paced: false)
+        #expect(portalPanel(unpaced.groups).map { same($0.entries, portal) } == true)
         let after = replay(panels, start: 0, end: 3, paced: true)
         #expect(after.groups.count == 1)
         let stored = portalPanel(after.groups)
@@ -175,6 +178,7 @@ struct GearPanelPaceTests {
     func reportHack6() {
         // First read 351.090, an unreadable one at 351.490 (2 rows, none
         // parsed), Bonus mid-slide at 351.890: the portal shows until ~351.69.
+        // The second read now comes at 0.1 s: that is the unreadable one here.
         let portal = [Self.entry(0, 0, "Portal Key", 2, red: true),
                       Self.entry(1, 0, "Resonator", level: 7, 3, red: true)]
         let bonus = [Self.entry(0, 0, "Multi-Hack", 2, red: true),
@@ -185,9 +189,7 @@ struct GearPanelPaceTests {
                      Self.entry(1, 2, "Resonator", level: 7, 5, red: true)]
         let panels = [Shown(stage: .portal, from: 0, until: 0.6, entries: portal),
                       Shown(stage: .bonus, from: 0.6, until: 3, entries: bonus)]
-        let unread = (time: 0.4, evidence: GearDropFrameEvidence(sourceTime: 0.4, stage: .portal, unreadableRows: 2))
-        let before = replay(panels, start: 0, end: 3.5, paced: false, override: unread)
-        #expect(portalPanel(before.groups)?.entries.isEmpty == true, "the reported loss")
+        let unread = (time: 0.1, evidence: GearDropFrameEvidence(sourceTime: 0.1, stage: .portal, unreadableRows: 2))
         let after = replay(panels, start: 0, end: 3.5, paced: true, override: unread)
         #expect(after.groups.count == 1)
         let stored = portalPanel(after.groups)
@@ -203,9 +205,11 @@ struct GearPanelPaceTests {
                       Shown(stage: .bonus, from: 2, until: 4, entries: bonus)]
         let reads = replay(panels, start: 0, end: 4.5, paced: true).reads
         let tenths = reads.map { Int(($0 * 10).rounded()) }
-        // Two reads 0.2 s apart confirm the portal panel, then every 0.4 s; the
-        // Bonus panel, unconfirmed, gets its second read 0.2 s after its first.
-        #expect(Array(tenths.prefix(3)) == [0, 2, 6], "\(tenths)")
+        // Two reads 0.1 s apart confirm the portal panel, then every 0.4 s. This
+        // replay never calls the new-panel check, so the Bonus panel in the
+        // portal panel's place is not a new one to the lane: unconfirmed, it
+        // gets its second read at the panel pace, 0.2 s after its first.
+        #expect(Array(tenths.prefix(3)) == [0, 1, 5], "\(tenths)")
         let firstBonus = reads.firstIndex { $0 >= 2 - 1e-9 }
         #expect(firstBonus.map { Int(((reads[$0 + 1] - reads[$0]) * 10).rounded()) } == 2, "\(tenths)")
         #expect(reads.count <= 13, "about half the 21 reads of the normal pace: \(reads.count)")
@@ -214,8 +218,8 @@ struct GearPanelPaceTests {
     @Test("A portal panel that leaves before a second read still stores nothing: one read never counts")
     func singleReadStillDropped() {
         let portal = [Self.entry(0, 0, "Resonator", level: 7, 1, red: true)]
-        let panels = [Shown(stage: .portal, from: 0, until: 0.15, entries: portal),
-                      Shown(stage: .bonus, from: 0.15, until: 1.5, entries: portal)]
+        let panels = [Shown(stage: .portal, from: 0, until: 0.05, entries: portal),
+                      Shown(stage: .bonus, from: 0.05, until: 1.5, entries: portal)]
         let after = replay(panels, start: 0, end: 2, paced: true)
         #expect(after.groups.count == 1)
         #expect(portalPanel(after.groups)?.entries.isEmpty == true)

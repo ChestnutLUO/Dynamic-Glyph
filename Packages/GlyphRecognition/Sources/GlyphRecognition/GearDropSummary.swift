@@ -6,8 +6,39 @@ public struct GearDropSummary: Sendable, Equatable, Codable {
         /// Item effects this panel showed, such as "ITO EN (+)"; absent in
         /// readings saved before effects were read.
         public var effects: [String]?
-        public init(stage: GearDropStage, entries: [GearDropEntry], partial: Bool, effects: [String]? = nil) {
+        /// A Bonus panel whose title was the portal's name with the Bonus
+        /// title on a second line (`GearDropFrameEvidence.bodyOffset`): the
+        /// one panel the game shows when the portal gives no items and the
+        /// Glyph hack earns bonus items. Set only when every read of the
+        /// panel showed that title (`GearDropTracker`). Coded only when true,
+        /// so readings saved before it, or by builds without it, read false.
+        public var bonusTitleUnderName: Bool
+        public init(stage: GearDropStage, entries: [GearDropEntry], partial: Bool, effects: [String]? = nil,
+                    bonusTitleUnderName: Bool = false) {
             self.stage = stage; self.entries = entries; self.partial = partial; self.effects = effects
+            self.bonusTitleUnderName = bonusTitleUnderName
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case stage, entries, partial, effects, bonusTitleUnderName
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            stage = try container.decode(GearDropStage.self, forKey: .stage)
+            entries = try container.decode([GearDropEntry].self, forKey: .entries)
+            partial = try container.decode(Bool.self, forKey: .partial)
+            effects = try container.decodeIfPresent([String].self, forKey: .effects)
+            bonusTitleUnderName = try container.decodeIfPresent(Bool.self, forKey: .bonusTitleUnderName) ?? false
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(stage, forKey: .stage)
+            try container.encode(entries, forKey: .entries)
+            try container.encode(partial, forKey: .partial)
+            try container.encodeIfPresent(effects, forKey: .effects)
+            if bonusTitleUnderName { try container.encode(true, forKey: .bonusTitleUnderName) }
         }
     }
 
@@ -67,5 +98,16 @@ public struct GearDropSummary: Sendable, Equatable, Codable {
     public var bothPanelsRead: Bool {
         panels.count == 2 && panels[0].stage == .portal && panels[1].stage == .bonus
             && panels.allSatisfy { !$0.partial }
+    }
+    /// The drop was read in full as the game showed it, with no unidentified
+    /// row: its portal panel and Bonus panel (`bothPanelsRead`), or the one
+    /// Bonus panel titled under the portal's name (`bonusTitleUnderName`),
+    /// which the game shows alone when the portal gives no items. An
+    /// ordinary Bonus panel alone is not enough: its portal panel was missed.
+    /// Coverage of what the game showed, never a claim about inventory.
+    public var dropReadInFull: Bool {
+        guard panelsReadInFull else { return false }
+        if bothPanelsRead { return true }
+        return panels.count == 1 && panels[0].stage == .bonus && panels[0].bonusTitleUnderName
     }
 }

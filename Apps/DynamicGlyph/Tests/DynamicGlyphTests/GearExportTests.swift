@@ -141,6 +141,36 @@ struct GearExportTests {
         #expect(rows.allSatisfy { $0["kind"] == "drop" && $0["time_basis"] == "drop_closed" && $0["hack_state"] == "" })
     }
 
+    /// The statistics platform checks `both_panels_read` against the panels
+    /// in the file and accepts a `[bonus]` group with it false
+    /// (Docs/GEAR_EXPORT_FORMAT.md), so the panel under the portal's name
+    /// leaves the file as it was.
+    @Test("A drop shown as one Bonus panel under the portal's name exports exactly as before: both_panels_read stays false")
+    func bonusTitleUnderNameRow() throws {
+        func record(underName: Bool) -> HackResultRecord {
+            var record = HackResultRecord(id: "l/1/1", date: base, summary: hack(1))
+            record.gear = HackGearAttachment(captureSessionID: 1, hackID: 1, reading: .read(group([
+                .init(stage: .bonus, entries: [entry(2, "XMP Burster", level: 6, quantity: 3)], partial: false,
+                      effects: ["ITO EN (-)"], bonusTitleUnderName: underName)])))
+            return record
+        }
+        let file = GearExport.make(snapshot([record(underName: true)]), options: .init(), exportedAt: base)
+        let rows = try table(file)
+        #expect(rows.count == 1)
+        let row = try #require(rows.first)
+        #expect(row["both_panels_read"] == "false" && row["observed_panels_read_in_full"] == "true")
+        #expect(row["read_status"] == "read" && row["association"] == "ordered" && row["kind"] == "hack")
+        #expect(row["panel"] == "bonus" && row["panel_partial"] == "false")
+        #expect(GearExport.listElements(row["panel_effects"] ?? "") == ["ITO EN (-)"])
+        #expect(row["slot"] == "2" && row["item"] == "XMP Burster" && row["level"] == "6"
+                    && row["level_state"] == "known" && row["quantity"] == "3")
+        #expect(file.counts.read == 1 && file.counts.partlyRead == 0 && file.counts.rows == 1)
+        // The marker never reaches the file: the same group without it gives
+        // the same bytes, under the same columns.
+        let unmarked = GearExport.make(snapshot([record(underName: false)]), options: .init(), exportedAt: base)
+        #expect(file.data == unmarked.data && file.checksum == unmarked.checksum)
+    }
+
     @Test("Items keep their slot, level, rarity source and multiplier; unknown is blank, false is false")
     func itemCells() throws {
         let drop = GearDrop(captureSessionID: 1, summary: group([.init(stage: .portal, entries: [
@@ -191,6 +221,56 @@ struct GearExportTests {
         #expect(row["portal_level_confidence"] == level.confidence.rawValue)
         #expect(row["portal_level_conflict"] == (level.conflict ? "true" : "false"))
         #expect(row["both_panels_read"] == "false" && row["panel"] == "")
+    }
+
+    @Test("A hack whose portal level is still read is left out as still being read, then exported with its level and alignment")
+    func awaitedPortalLevel() throws {
+        var player = origin(offset: 0)
+        player.playerFaction = .enlightened
+        var record = HackResultRecord(id: "l/1/1", date: base, summary: hack(1, origin: player))
+        var gear = HackGearAttachment(captureSessionID: 1, hackID: 1,
+                                      reading: .read(group([.init(stage: .portal, entries: [entry(0, "Resonator", level: 8)],
+                                                                  partial: false)])))
+        record.gear = gear
+        record.portalLevelAwaited = true
+        let waiting = GearExport.make(snapshot([record]), options: .init(), exportedAt: base)
+        #expect(try table(waiting).isEmpty)
+        #expect(waiting.counts.hacks == 0 && waiting.counts.inProgress == 1)
+        let screen = PortalScreenEvidence(sourceTime: 1, resonators: [8, 8, 8, 8, 8, 8, 8, 8], unreadSlots: 0,
+                                          badgeHue: 259, faction: .enlightened)
+        gear.portalLevel = PortalLevelRules.estimate(screen: screen, glyphCount: 5)
+        record.gear = gear
+        record.portalLevelAwaited = false
+        let row = try #require(try table(GearExport.make(snapshot([record]), options: .init(), exportedAt: base)).first)
+        #expect(row["portal_level_low"] == "8" && row["portal_level_high"] == "8")
+        #expect(row["portal_faction"] == "enlightened" && row["portal_alignment"] == "same_faction")
+        #expect(row["item"] == "Resonator")
+    }
+
+    /// Ingress awards a Speed Bonus only when every Glyph was drawn
+    /// correctly, so the result tracker settles a hack's unread Glyphs as
+    /// accepted under a final Speed Bonus above 0% (Docs/RESULT_RECOGNITION.md,
+    /// rule 7). Such a hack is read in full: `hack_state` is `complete`, a value
+    /// version 1 already has. No column carries a Glyph's outcome.
+    @Test("A hack whose final Speed Bonus settled its unread Glyph exports as complete; with 0% it stays partial")
+    func settledHackState() throws {
+        let context = ResultReadContext(sessionID: CaptureSessionID(rawValue: 1), hackID: 1, glyphs: ["help", "victory"])
+        func closed(speed: Int) -> HackResultSummary {
+            var tracker = HackResultTracker(context: context)
+            for i in 0..<5 {
+                tracker.accept(ResultFrameEvidence(context: context, sourceTime: Double(i) * 0.1, panelPresent: true,
+                    stageIndex: 1, hackingBonus: 60, speedBonus: speed, appearances: [.unreadable, .gold]))
+            }
+            tracker.finish(at: 1, reason: "panelLeft")
+            return HackResultSummary(result: tracker.result, comparison: [])
+        }
+        let rows = try table(GearExport.make(snapshot([
+            HackResultRecord(id: "l/1/1", date: base, summary: closed(speed: 25)),
+            HackResultRecord(id: "l/1/2", date: base.addingTimeInterval(1), summary: closed(speed: 0)),
+        ]), options: .init(), exportedAt: base))
+        #expect(rows.map { $0["hack_state"] } == ["complete", "partial"])
+        #expect(rows.map { $0["speed_bonus"] } == ["25", "0"])
+        #expect(rows.allSatisfy { $0["speed_bonus_final"] == "true" && $0["hack_glyph_count"] == "2" })
     }
 
     @Test("Time is an interval in the capturing iPhone's offset; a record without one gets UTC and no local date")

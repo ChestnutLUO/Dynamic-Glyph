@@ -604,8 +604,14 @@ struct GearDropRecognitionTests {
         #expect(gear.mode == .gear)
         schedule.finish(gear, panelPresent: true)
         // The header waits for the panel rather than take the lane between reads.
-        #expect(schedule.take(at: 1.11, panelCandidate: false, resultEligible: false, gearCandidate: true) == nil)
-        #expect(schedule.take(at: 1.2, panelCandidate: false, resultEligible: false, gearCandidate: true)?.mode == .gear)
+        #expect(schedule.take(at: 1.05, panelCandidate: false, resultEligible: false, gearCandidate: true) == nil)
+        // The panel's second read, 0.1 s after the first; from then on every 0.2 s.
+        let secondValue = schedule.take(at: 1.1, panelCandidate: false, resultEligible: false, gearCandidate: true)
+        let second = try #require(secondValue)
+        #expect(second.mode == .gear)
+        schedule.finish(second, panelPresent: true)
+        #expect(schedule.take(at: 1.21, panelCandidate: false, resultEligible: false, gearCandidate: true) == nil)
+        #expect(schedule.take(at: 1.3, panelCandidate: false, resultEligible: false, gearCandidate: true)?.mode == .gear)
     }
 
     @Test("A longer gear interval spaces panel reads, and a failing panel still backs off to a second")
@@ -646,9 +652,10 @@ struct GearDropRecognitionTests {
             }
             time += 0.05
         }
-        #expect(modes.count == 10 && modes.allSatisfy { $0 == .gear })
+        // At 0 and 0.1 s, then every 0.2 s to 1.9 s.
+        #expect(modes.count == 11 && modes.allSatisfy { $0 == .gear })
         // Once the panel leaves, the header has the lane again.
-        #expect(schedule.take(at: 2, panelCandidate: false, resultEligible: false)?.mode == .header)
+        #expect(schedule.take(at: 2.05, panelCandidate: false, resultEligible: false)?.mode == .header)
     }
 
     @Test("A false panel candidate that backed off after three misses leaves the header its reads")
@@ -725,9 +732,9 @@ struct GearDropRecognitionTests {
         #expect(first.mode == .gear)
         schedule.finish(first, panelPresent: true)
         // Between gear reads nothing else is submitted.
-        #expect(schedule.take(at: 0.2, panelCandidate: false, resultEligible: false,
+        #expect(schedule.take(at: 0.15, panelCandidate: false, resultEligible: false,
                               gearCandidate: true, readsHeader: false) == nil)
-        #expect(schedule.take(at: 0.3, panelCandidate: false, resultEligible: false,
+        #expect(schedule.take(at: 0.2, panelCandidate: false, resultEligible: false,
                               gearCandidate: true, readsHeader: false)?.mode == .gear)
     }
 
@@ -907,5 +914,88 @@ struct GearDropRecognitionTests {
         #expect(try JSONDecoder().decode(GearDropFrameEvidence.self, from: data) == evidence)
         let oldEvidence = Data(#"{"sourceTime":1,"stage":"bonus","entries":[],"unreadableRows":0}"#.utf8)
         #expect(try JSONDecoder().decode(GearDropFrameEvidence.self, from: oldEvidence).effects == nil)
+    }
+
+    // MARK: - A map countdown behind the panel
+
+    /// A Bonus panel of a tester report, at the bounds and line
+    /// positions measured on its frame: five items, with the cell beside the
+    /// fifth empty. A round button of the game's map, with a countdown,
+    /// showed through the translucent panel in that cell.
+    static let countdownBounds = GearDropPanelBounds(top: 0.2881, bottom: 0.4575)
+
+    static func countdownPanelLines(adding extra: [ResultTextLine] = []) -> [ResultTextLine] {
+        func row(_ text: String, _ position: Int, x: Double, width: Double) -> ResultTextLine {
+            let center = countdownBounds.top + 0.067 + Double(position / 2) * 0.036
+            return ResultTextLine(text: text, confidence: 1, x: x, y: center - 0.007, width: width, height: 0.014)
+        }
+        return [ResultTextLine(text: "Bonus items:", confidence: 1, x: 0.37, y: 0.30, width: 0.25, height: 0.014),
+                row("x1 Portal Key", 0, x: 0.12, width: 0.15), row("L8 x1 Power Cube", 1, x: 0.58, width: 0.20),
+                row("L8 x5 XMP Burster", 2, x: 0.08, width: 0.22), row("L8 x4 Resonator", 3, x: 0.58, width: 0.20),
+                row("L7 x1 Resonator", 4, x: 0.08, width: 0.20)] + extra
+    }
+
+    /// The countdown's box as Vision read it on the report's frame: in the
+    /// third row's right cell.
+    static func countdownLine(_ text: String = "6d 12h") -> ResultTextLine {
+        ResultTextLine(text: text, confidence: 1, x: 0.829, y: 0.4295, width: 0.105, height: 0.0146)
+    }
+
+    static let countdowns = ["6d 12h", "12h 30m", "45m", "6d12h", " 6d  12h ", "999s", "1d", "0m 5s", "6d\t", "5m 3s"]
+    static let notCountdowns = ["6d 12h x2 Resonator", "Placeholder", "12 x3", "6d 12h 30m", "6 d", "1234d", "6D 12H",
+                                "6d-12h", "d", "", " ", "6", "6x", "x2 6d", "6d 12", "６d", "6d\u{00A0}12h", "12h,30m",
+                                "L8 x2 Resonator"]
+
+    @Test("Only a whole line of one or two short d, h, m or s groups is a countdown")
+    func countdownGrammar() {
+        let text = GameText(.english)
+        for line in Self.countdowns { #expect(text.isCountdown(line), "\(line)") }
+        for line in Self.notCountdowns { #expect(!text.isCountdown(line), "\(line)") }
+        for language in GameLanguage.allCases { #expect(GameText(language).isCountdown("6d 12h")) }
+    }
+
+    @Test("A map countdown showing through an empty cell is no unreadable row")
+    func countdownInEmptyCell() {
+        let bounds = Self.countdownBounds
+        #expect(GearDropTextParser.position(of: Self.countdownLine(), in: bounds) == 5)
+        let read = parser.read(lines: Self.countdownPanelLines(adding: [Self.countdownLine()]), bounds: bounds, at: 1)
+        #expect(read.stage == .bonus && read.entries.count == 5)
+        #expect(read.unreadableRows == 0)
+        #expect(read.entries == parser.read(lines: Self.countdownPanelLines(), bounds: bounds, at: 1).entries)
+        var tracker = GearDropTracker()
+        _ = tracker.accept(read)
+        _ = tracker.accept(parser.read(lines: Self.countdownPanelLines(adding: [Self.countdownLine("12h 30m")]),
+                                       bounds: bounds, at: 1.25))
+        let panel = tracker.finish(at: 1.4, reason: "test")?.panels.first
+        #expect(panel?.entries.count == 5 && panel?.partial == false)
+    }
+
+    @Test("A map countdown in an item's cell leaves the item's name whole")
+    func countdownBesideItem() {
+        let bounds = Self.countdownBounds
+        let item = ResultTextLine(text: "L8 x2 Resonator", confidence: 1, x: 0.58, y: 0.4201, width: 0.20, height: 0.014)
+        for countdown in ["6d 12h", "6d12h", "45m"] {
+            let read = parser.read(lines: Self.countdownPanelLines(adding: [item, Self.countdownLine(countdown)]),
+                                   bounds: bounds, at: 1)
+            #expect(read.unreadableRows == 0 && read.entries.count == 6)
+            let entry = read.entries.first { $0.position == 5 }
+            #expect(entry?.item == "Resonator" && entry?.level == 8 && entry?.quantity == 2, "\(countdown)")
+        }
+    }
+
+    @Test("Lines that only look like a countdown are read as before", arguments: [
+        // A quantity marker makes it a row: the name is read, the level is not.
+        ("6d 12h x2 Resonator", 0, 6),
+        ("Placeholder", 1, 5), ("12 x3", 1, 5), ("6d 12h 30m", 1, 5), ("6 d", 1, 5), ("1234d", 1, 5),
+        ("6D 12H", 1, 5), ("6d-12h", 1, 5), ("d", 1, 5)])
+    func countdownLookalikes(_ sample: (String, Int, Int)) {
+        let (text, unreadable, entries) = sample
+        let line = ResultTextLine(text: text, confidence: 1, x: 0.58, y: 0.4201, width: 0.38, height: 0.014)
+        let read = parser.read(lines: Self.countdownPanelLines(adding: [line]), bounds: Self.countdownBounds, at: 1)
+        #expect(read.unreadableRows == unreadable && read.entries.count == entries)
+        if entries == 6 {
+            let entry = read.entries.first { $0.position == 5 }
+            #expect(entry?.item == "Resonator" && entry?.levelState == .unreadable && entry?.quantity == 2)
+        }
     }
 }

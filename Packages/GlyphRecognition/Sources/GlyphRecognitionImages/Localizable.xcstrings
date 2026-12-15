@@ -254,29 +254,6 @@
         }
       }
     },
-    "This hack's sequence wasn't caught." : {
-      "comment" : "Floating window, after a hack with no collected Glyphs.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "このハックのシーケンスは読み取れませんでした。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "未能读取这次 Hack 的序列。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "未能讀取這次 Hack 的序列。"
-          }
-        }
-      }
-    },
     "Waiting for the first Glyph · %@" : {
       "comment" : "Prediction line. The placeholder is the hack's length, e.g. '4 Glyphs'.",
       "localizations" : {

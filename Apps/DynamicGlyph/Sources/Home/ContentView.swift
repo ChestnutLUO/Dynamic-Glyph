@@ -14,6 +14,7 @@ struct ContentView: View {
 
     @StateObject private var engine = CaptureEngine()
     @State private var tab = AppTab.home
+    @State private var alarmPolicy = ReminderAlarmPolicy()
     /// The Statistics page's range, here so a widget's link can set it:
     /// Day, live, at launch. Nothing of it is kept across launches.
     @State private var statisticsSelection = StatisticsSelection.preset(.day, now: Date(), oldest: nil)
@@ -42,6 +43,11 @@ struct ContentView: View {
     /// Tips 2 and 4 done (TipKit's status), for the order of Home's tips.
     @State private var floatingWindowTipDone = false
     @State private var shortcutsTipDone = false
+    /// What's New for the versions since the player last saw one, once a
+    /// launch, on Home at rest (`considerWhatsNew`).
+    @State private var whatsNewReleases: [WhatsNewRelease] = []
+    @State private var showingWhatsNew = false
+    @State private var consideredWhatsNew = false
 
     var body: some View {
         TabView(selection: $tab) {
@@ -69,6 +75,12 @@ struct ContentView: View {
         .fullScreenCover(isPresented: $showingSetup) {
             SetupView(engine: engine) { showingSetup = false }
         }
+        .sheet(isPresented: $showingWhatsNew) {
+            WhatsNewView(engine: engine, releases: whatsNewReleases) {
+                AppPreferences().whatsNewLastSeenVersion = AppVersion(ReviewPromptRecord.currentVersion)
+            }
+        }
+        .onChange(of: whatsNewMoment, initial: true) { _, calm in if calm { considerWhatsNew() } }
         // The tips' parameters follow the saved hacks and the capture state.
         .onChange(of: tipFacts, initial: true) { _, facts in AppTips.update(facts) }
         .task {
@@ -88,16 +100,40 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { arrivedForReview() } else { reviewArrival?.cancel() }
         }
+        // Any tab can be in front when the player opens the app again.
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if alarmPolicy.openedApp(phase) { engine.reminders.stopAlertsOnOpen() }
+            if phase == .active { Task { await engine.reconcileLongCooldownReminders() } }
+        }
+        // The countdown presenter wakes for each known group. An orphan
+        // has no group, so expire it on either list, including Settings.
+        .task(id: engine.orphanReminders.first?.fire) {
+            guard let end = engine.orphanReminders.first?.fire else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow)))
+            } catch {
+                return
+            }
+            await engine.reconcileLongCooldownReminders()
+        }
         // Item names in the game language chosen in Settings; on Automatic,
         // the one last found, else English.
         .environment(\.gameItemLanguage, GameLanguage.itemNameLanguage(chosen: engine.gameLanguage,
                                                                         detected: engine.detectedGameLanguage))
-        // The Control Center button: on a cold launch its request is already
-        // waiting when this screen appears, on a warm one it arrives while
-        // the app comes forward or is already in front.
-        .onAppear { answerControlStart(scenePhase) }
-        .onChange(of: scenePhase) { _, phase in answerControlStart(phase) }
+        // The Control Center button, and a long cooldown reminder's Open
+        // Ingress: on a cold launch the request is already waiting when this
+        // screen appears, on a warm one it arrives while the app comes
+        // forward or is already in front.
+        .onAppear {
+            answerControlStart(scenePhase)
+            answerReminderIngress(scenePhase)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            answerControlStart(phase)
+            answerReminderIngress(phase)
+        }
         .onReceive(ControlStartInbox.shared.posted) { answerControlStart(scenePhase) }
+        .onReceive(ReminderIngressInbox.shared.posted) { answerReminderIngress(scenePhase) }
         // Start Dynamic Glyph in Shortcuts and Siri decides as Start here
         // does, from this screen's state, before it leaves its request above.
         .onAppear {
@@ -176,20 +212,51 @@ struct ContentView: View {
                                                    isSettingUp: showingSetup, capture: capture)
             switch ControlStartInbox.shared.resolve(app) {
             case .start:
-                // Home shows the wait and its Cancel, or why Start can't run.
-                tab = .home
-                // A sheet of the app's own would hide iOS's or stop it from
-                // appearing, so everything presented is closed first.
-                Task { @MainActor in
-                    guard await PresentationDismisser.clear() else { return }
-                    engine.presentPicker()
-                }
+                askForSharing(thenOpenIngress: false)
             case .skip(let reason):
                 if reason == .waitingForSharing { tab = .home }
                 // Nothing started: the switch, which the system may show On
                 // after the tap, is read again.
                 ControlChannel.reload()
             case .none, .wait:
+                break
+            }
+        }
+    }
+
+    /// Asks for screen sharing as Home's Start does, for the Control Center
+    /// button or a reminder's Open Ingress.
+    private func askForSharing(thenOpenIngress: Bool) {
+        // Home shows the wait and its Cancel, or why Start can't run.
+        tab = .home
+        // A sheet of the app's own would hide iOS's or stop it from
+        // appearing, so everything presented is closed first.
+        Task { @MainActor in
+            guard await PresentationDismisser.clear() else { return }
+            engine.presentPicker(thenOpenIngress: thenOpenIngress)
+        }
+    }
+
+    // MARK: - Reminders
+
+    /// A long cooldown reminder's Open Ingress, once the app is in front:
+    /// capturing, the game opens; idle, the app asks for screen sharing as
+    /// Start does and the game opens once capture runs. Waiting for sharing,
+    /// stopping or in setup, the app is only brought forward.
+    private func answerReminderIngress(_ phase: ScenePhase) {
+        // On the next turn, as the Control Center button's request is.
+        DispatchQueue.main.async {
+            let capture: ReminderIngressRequest.AppState.Capture =
+                engine.isPreparing || engine.isStopping ? .busy
+                : engine.isCapturing ? .capturing : .idle
+            let app = ReminderIngressRequest.AppState(isActive: phase == .active,
+                                                      isSettingUp: showingSetup, capture: capture)
+            switch ReminderIngressInbox.shared.resolve(app) {
+            case .openIngress:
+                Task { await engine.openIngress() }
+            case .startThenOpenIngress:
+                askForSharing(thenOpenIngress: true)
+            case .none, .wait, .skip:
                 break
             }
         }
@@ -212,13 +279,11 @@ struct ContentView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if showsTips {
-                        TipView(StartTip(), arrowEdge: .bottom).homeTipStyle()
-                    }
                     startButton
                     if showsTips {
-                        // One slot, two tips: the daily limit and their rules
-                        // show at most one.
+                        // One slot, three ordered tips: the daily limit and their
+                        // rules show at most one.
+                        TipView(FloatingWindowTip(), arrowEdge: nil).homeTipStyle()
                         TipView(ShortcutsTip(), arrowEdge: nil).homeTipStyle()
                         TipView(AppearanceTip(), arrowEdge: nil).homeTipStyle()
                     }
@@ -241,29 +306,69 @@ struct ContentView: View {
                             .padding()
                             .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
                     }
+                    if showsRemindersCard {
+                        LongCooldownRemindersCard(engine: engine)
+                    }
+                    FloatingWindowPreview(engine: engine, showsControls: true)
                     if engine.assistsGlyphs {
+                        HomeItemsCard(results: engine.results) { period in
+                            showStatistics(period)
+                        }
                         Button { tab = .results } label: {
                             LastHackCard(results: engine.results)
                         }
                         .buttonStyle(.plain)
                     }
-                    if showsTips {
-                        TipView(FloatingWindowTip(), arrowEdge: .bottom).homeTipStyle()
-                    }
-                    DisplayChoicesCard(engine: engine)
-                    if engine.isCapturing { runningCard } else { howItWorksCard }
                 }
                 .padding()
             }
             .navigationTitle("Dynamic Glyph")
+            .task { await engine.reconcileLongCooldownReminders() }
         }
+    }
+
+    /// The reminders card, kept off the simulator's screenshot demo.
+    private var showsRemindersCard: Bool {
+        #if targetEnvironment(simulator)
+        return !ScreenshotDemo.isEnabled
+        #else
+        return true
+        #endif
     }
 
     // MARK: - Tips and the rating prompt
 
-    /// Never while capturing, getting ready or stopping, or in setup.
-    private var showsTips: Bool {
+    /// Not capturing, getting ready or stopping, and not in setup.
+    private var isAtRest: Bool {
         !engine.isCapturing && !engine.isPreparing && !engine.isStopping && !showingSetup
+    }
+
+    /// Never while capturing, getting ready or stopping, in setup, or over
+    /// What's New.
+    private var showsTips: Bool { isAtRest && !showingWhatsNew }
+
+    /// What's New is considered on Home at rest, in front, once a launch.
+    private var whatsNewMoment: Bool { isAtRest && tab == .home && scenePhase == .active && !consideredWhatsNew }
+
+    private func considerWhatsNew() {
+        consideredWhatsNew = true
+        #if targetEnvironment(simulator)
+        // The screenshot demo's Home stays clear, as it does of setup.
+        if ScreenshotDemo.isEnabled { return }
+        #endif
+        let preferences = AppPreferences()
+        let current = AppVersion(ReviewPromptRecord.currentVersion)
+        let releases = WhatsNewPolicy.releases(lastSeen: preferences.whatsNewLastSeenVersion, current: current,
+                                               setupCompleted: !preferences.needsSetup,
+                                               catalog: WhatsNewCatalog.releases)
+        guard !releases.isEmpty else {
+            // Nothing new to show: this version counts as seen, so a later
+            // version's entry is measured from it.
+            if !preferences.needsSetup, let current { preferences.whatsNewLastSeenVersion = current }
+            return
+        }
+        whatsNewReleases = releases
+        showingWhatsNew = true
     }
 
     private var tipFacts: TipFacts {
@@ -289,7 +394,7 @@ struct ContentView: View {
         let latest = finished.max { $0.date < $1.date }
         let screen: ReviewPromptPolicy.Screen = arrivedOn == .home ? .home : arrivedOn == .results ? .statistics : .other
         let tipShowing: Bool = switch screen {
-        case .home: showsTips && (StartTip().shouldDisplay || FloatingWindowTip().shouldDisplay
+        case .home: showsTips && (FloatingWindowTip().shouldDisplay
                                   || ShortcutsTip().shouldDisplay || AppearanceTip().shouldDisplay)
         case .statistics: showsTips && GameLanguageTip().shouldDisplay
         case .other: false
@@ -305,7 +410,7 @@ struct ContentView: View {
             hasViewedLatestResult: latest != nil && viewedResultID == latest?.id,
             isCaptureActive: engine.isCapturing || engine.isPreparing || engine.isStopping,
             isFloatingWindowUp: engine.pip.isActive || engine.pip.isOpening,
-            isPresentingSomething: showingSetup || importingTable || PresentationDismisser.isPresenting,
+            isPresentingSomething: showingSetup || showingWhatsNew || importingTable || PresentationDismisser.isPresenting,
             isTipShowing: tipShowing,
             isFirstLaunchAfterUpdate: ReviewPromptSession.isFirstLaunchAfterUpdate,
             appVersion: version,
@@ -372,44 +477,6 @@ struct ContentView: View {
         return engine.isCapturing
             ? LocalizedStringResource("Stop", comment: "Main button: stop capturing the screen.")
             : LocalizedStringResource("Start", comment: "Main button: start capturing the screen.")
-    }
-
-    // MARK: - Guidance
-
-    private var howItWorksCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("How it works").font(.headline)
-            StepRow(number: 1, symbol: "play.circle",
-                    text: "Tap Start and share your screen.")
-            if engine.assistsGlyphs {
-                StepRow(number: 2, symbol: "hexagon",
-                        text: "Switch to Ingress and start a Glyph hack.")
-                StepRow(number: 3, symbol: "pip",
-                        text: "The sequence appears in a floating window, and stays there while you draw.")
-            } else {
-                StepRow(number: 2, symbol: "hexagon",
-                        text: "Switch to Ingress and hack portals as usual.")
-                StepRow(number: 3, symbol: "shippingbox",
-                        text: "The items each hack drops are read from the game's item panels and counted in Statistics.")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card()
-    }
-
-    private var runningCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Running", systemImage: "dot.radiowaves.left.and.right")
-                .font(.headline)
-                .foregroundStyle(.green)
-            Text(engine.assistsGlyphs
-                 ? LocalizedStringResource("Start a Glyph hack in Ingress. Keep the floating window clear of the slot row at the top of the game.")
-                 : LocalizedStringResource("Hack portals in Ingress. Keep the floating window clear of the item panels that appear after each hack."))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card()
     }
 
     private var openIngressButton: some View {

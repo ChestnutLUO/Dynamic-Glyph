@@ -205,7 +205,7 @@ public final class CxxAnalysisRateController: AnalysisPacing {
 /// `GameTextSchedule` in C++.
 public final class CxxGameTextSchedule: GameTextScheduling {
     private let handle: OpaquePointer
-    private static let modes: [GameTextSchedule.Mode] = [.header, .result, .gear, .portal, .command]
+    private static let modes: [GameTextSchedule.Mode] = [.header, .result, .gear, .portal, .command, .countdown]
 
     public init() {
         guard let handle = gl_text_schedule_create() else { fatalError("gl_text_schedule_create: out of memory") }
@@ -221,8 +221,9 @@ public final class CxxGameTextSchedule: GameTextScheduling {
 
     public func take(at time: Double, panelCandidate: Bool, resultEligible: Bool, minimumInterval: Double = 0.1,
                      gearCandidate: Bool = false, headerPriority: Bool = false, portalCandidate: Bool = false,
-                     commandCandidate: Bool = false, readsHeader: Bool = true, headerInterval: Double? = nil,
-                     gearInterval: Double = 0.2, gearPanelPace: GameTextSchedule.Pace? = nil,
+                     commandCandidate: Bool = false, countdownCandidate: Bool = false, readsHeader: Bool = true,
+                     headerInterval: Double? = nil, gearInterval: Double = 0.2,
+                     gearPanelPace: GameTextSchedule.Pace? = nil,
                      admitsHeader: () -> Bool = { true }) -> GameTextSchedule.Request? {
         var args = gl_text_schedule_take_args(
             time: time, panelCandidate: panelCandidate, resultEligible: resultEligible,
@@ -234,9 +235,9 @@ public final class CxxGameTextSchedule: GameTextScheduling {
         if let gearPanelPace {
             var pace = gl_text_schedule_pace(minimumInterval: gearPanelPace.minimumInterval,
                                              gearInterval: gearPanelPace.gearInterval)
-            status = gl_text_schedule_take_paced(handle, &args, &pace, &request)
+            status = gl_text_schedule_take_countdown(handle, &args, &pace, countdownCandidate, &request)
         } else {
-            status = gl_text_schedule_take_paced(handle, &args, nil, &request)
+            status = gl_text_schedule_take_countdown(handle, &args, nil, countdownCandidate, &request)
         }
         switch status {
         case GL_TEXT_SCHEDULE_TAKE_GRANTED:
@@ -365,7 +366,13 @@ public final class CxxGameText: GameTextMatching, @unchecked Sendable {
     public init(_ language: GameLanguage = .english) {
         self.language = language
         let arena = PaceArena()
-        let packs = GameText(language).tables.map { table -> gl_game_text_pack in
+        let tables = GameText(language).tables
+        let templates = tables.map {
+            gl_game_text_cooldown_template(prefix: arena.string($0.cooldownPrefix), suffix: arena.string($0.cooldownSuffix),
+                                           burnoutPrefix: arena.string($0.burnoutPrefix),
+                                           burnoutSuffix: arena.string($0.burnoutSuffix))
+        }
+        let packs = tables.map { table -> gl_game_text_pack in
             let notices = table.notices.sorted { $0.key < $1.key }.map {
                 gl_game_text_notice_entry(text: arena.string($0.key), notice: PaceABI.notice($0.value))
             }
@@ -387,9 +394,12 @@ public final class CxxGameText: GameTextMatching, @unchecked Sendable {
                 leadingWordCount: Int32(leading.count))
         }
         let titles = GameText.allBonusTitles.sorted()
-        guard let handle = gl_game_text_create(PaceABI.language(language), arena.array(packs), Int32(packs.count),
-                                               arena.strings(titles), Int32(titles.count)) else {
-            fatalError("gl_game_text_create: out of memory")
+        let bounties = GameText.allBountyTitles.sorted()
+        guard let handle = gl_game_text_create_with_cooldown(
+            PaceABI.language(language), arena.array(packs), Int32(packs.count), arena.strings(titles),
+            Int32(titles.count), arena.strings(bounties), Int32(bounties.count), arena.array(templates),
+            Int32(templates.count)) else {
+            fatalError("gl_game_text_create_with_cooldown: out of memory")
         }
         self.handle = handle
     }
@@ -401,6 +411,25 @@ public final class CxxGameText: GameTextMatching, @unchecked Sendable {
         guard PaceABI.withString(text, { gl_game_text_notice(handle, $0, &match) }),
               let notice = PaceABI.notice(match.notice) else { return nil }
         return (notice, PaceABI.string(match.language))
+    }
+
+    public func cooldown(_ text: String) -> (seconds: Int, language: String)? {
+        var seconds: Int32 = 0
+        var language = gc_string()
+        guard PaceABI.withString(text, { gl_game_text_cooldown(handle, $0, &seconds, &language) }) else { return nil }
+        return (Int(seconds), PaceABI.string(language))
+    }
+
+    public func burnout(_ text: String) -> (seconds: Int, language: String)? {
+        var seconds: Int32 = 0
+        var language = gc_string()
+        guard PaceABI.withString(text, { gl_game_text_burnout(handle, $0, &seconds, &language) }) else { return nil }
+        return (Int(seconds), PaceABI.string(language))
+    }
+
+    public func droneTimerSeconds(_ text: String) -> Int? {
+        var seconds: Int32 = 0
+        return PaceABI.withString(text) { gl_game_text_drone_timer($0, &seconds) } ? Int(seconds) : nil
     }
 
     public func isDroneFooter(_ text: String) -> Bool { PaceABI.withString(text) { gl_game_text_is_drone_footer(handle, $0) } }
@@ -438,6 +467,10 @@ public final class CxxGameText: GameTextMatching, @unchecked Sendable {
         var out = gc_string()
         return PaceABI.withString(name) { gl_game_text_item(handle, $0, clipped, &out) } ? PaceABI.string(out) : nil
     }
+
+    /// The gear parser's own rule (`gl_gear_is_countdown`), which needs no
+    /// language pack.
+    public func isCountdown(_ text: String) -> Bool { PaceABI.withString(text) { gl_gear_is_countdown($0) } }
 }
 
 // MARK: - Command notices

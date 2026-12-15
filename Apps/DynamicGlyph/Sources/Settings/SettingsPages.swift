@@ -47,16 +47,9 @@ struct GameLanguageSettingsPage: View {
                 // What the game language tip suggests is done.
                 .onChange(of: engine.gameLanguage) { _, _ in AppTips.retire(.gameLanguage) }
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    if engine.gameLanguage == nil {
-                        if let detected = engine.detectedGameLanguage {
-                            Text("Found from the game's screens: \(detected.nativeName).",
-                                 comment: "Settings, game language. The placeholder is a language's own name, such as 日本語.")
-                        } else {
-                            Text("Found from the game's screens during your first hack.")
-                        }
-                    }
-                    Text("Choose the language Ingress shows, if it isn't found. 繁體中文 and 한국어 come from translated text and haven't been checked in the game yet.")
+                if engine.gameLanguage == nil, let detected = engine.detectedGameLanguage {
+                    Text("Found from the game's screens: \(detected.nativeName).",
+                         comment: "Settings, game language. The placeholder is a language's own name, such as 日本語.")
                 }
             }
         }
@@ -84,8 +77,6 @@ struct PlayerFactionSettingsPage: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
-            } footer: {
-                Text("Saved with each hack from now on, so exports can tell your faction's portals from the other side's and Machina's. Hacks already saved keep what they had.")
             }
         }
         .navigationTitle("Your faction")
@@ -123,11 +114,6 @@ struct GlyphDataSettingsPage: View {
                             Text("Not added yet", comment: "Shape list status before a file is added.")
                         } else {
                             Text(engine.sequenceStatus)
-                        }
-                        // Only once a Glyph list is loaded: before that it would
-                        // be the one line here advertising Glyph assistance.
-                        if engine.sequenceCount == 0 && engine.hasGlyphList {
-                            Text("Add one to see predicted Glyphs before they appear.")
                         }
                     }
                     .font(.caption).foregroundStyle(.secondary)
@@ -183,11 +169,7 @@ struct RecognitionEngineSettingsPage: View {
                     Text(verbatim: RecognitionEngineSelection.custom.label).foregroundStyle(.secondary)
                 }
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("New, the default, is the same recognition with its pixel work rewritten in C++, and uses less power. Old is the Swift recognition the app used before. Both should recognize the same; the Power section in Diagnostics shows which engine is running.",
-                         comment: "Settings, recognition engine page footer. \"New\" and \"Old\" are the two choices above it. Keep \"C++\", \"Swift\" and \"Power\" (a Diagnostics section with an untranslated title) as written.")
-                    if isBusy { Text("Changes to reading apply the next time you tap Start.") }
-                }
+                if isBusy { Text("Changes to reading apply the next time you tap Start.") }
             }
         }
         .onReceive(RecognitionEngineSelection.changes) { current = $0 }
@@ -204,19 +186,29 @@ struct FloatingWindowSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Hide from screenshots", isOn: Binding(
-                    get: { engine.pip.preventsCapture },
-                    set: { engine.pip.setPreventsCapture($0) }))
+                Toggle("Floating window", isOn: $engine.pipEnabled)
+                    .disabled(engine.isPreparing || engine.isStopping || engine.floatingWindowRequired)
             } footer: {
-                VStack(alignment: .leading, spacing: 6) {
-                    if engine.pip.preventsCapture {
-                        Text("Screenshots and screen recordings show the window as black, including this app's own screen recording.")
-                    }
-                    Text("Pinch the window to resize it, drag to move it, or tuck it against the side of the screen to reach what's underneath.")
+                if engine.floatingWindowRequired {
+                    Text(FloatingWindowRequirement.explanation)
                 }
             }
-            // Its own section, open: "Shape and sharpness".
-            PiPCanvasControls(pip: engine.pip)
+            if engine.pipEnabled {
+                Section {
+                    Toggle("Hide from screenshots", isOn: Binding(
+                        get: { engine.pip.preventsCapture },
+                        set: { engine.pip.setPreventsCapture($0) }))
+                } footer: {
+                    if engine.pip.preventsCapture {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if engine.pip.preventsCapture {
+                                Text("Screenshots and screen recordings show the window as black, including this app's own screen recording.")
+                            }
+                        }
+                    }
+                }
+                PiPCanvasControls(pip: engine.pip)
+            }
         }
         .navigationTitle("Floating window")
         .navigationBarTitleDisplayMode(.inline)
@@ -231,13 +223,167 @@ struct DynamicIslandSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Animate changes", isOn: $engine.islandAnimationEnabled)
+                Toggle("Dynamic Island", isOn: $engine.liveActivityEnabled)
+                    .disabled(!engine.activity.areActivitiesEnabled)
+                if !engine.activity.areActivitiesEnabled {
+                    Button("Open Settings", systemImage: "gear") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                }
             } footer: {
-                Text("Off, the Island switches to the next Glyph instantly. On, iOS slides and fades each update, which can look like the Island is shaking.")
+                if !engine.activity.areActivitiesEnabled {
+                    Text(LocalizedStringResource("Turn on Live Activities for this app in the Settings app."))
+                }
+            }
+
+            if engine.liveActivityEnabled && engine.activity.areActivitiesEnabled {
+                Section {
+                    Picker("Show on the Island", selection: Binding(
+                        get: { engine.activity.islandDisplayMode },
+                        set: { engine.activity.islandDisplayMode = $0 })) {
+                        ForEach(IslandDisplayMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                } footer: {
+                    Text("Applies while the floating window is open.")
+                }
+                Section {
+                    Toggle("Animate changes", isOn: $engine.islandAnimationEnabled)
+                }
             }
         }
         .navigationTitle("Dynamic Island")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+extension IslandDisplayMode {
+    var title: LocalizedStringKey {
+        switch self {
+        case .glyphsAndCountdown: "Glyphs and countdown"
+        case .countdownOnly: "Countdown only"
+        }
+    }
+}
+
+// MARK: - Next hack reminder
+
+/// The countdowns the game states, shown and alerted. The alert is the Live
+/// Activity's, so without it the floating window's orange last seconds are
+/// the only reminder, which the page says.
+struct NextHackReminderSettingsPage: View {
+    @ObservedObject var engine: CaptureEngine
+    /// Why the long cooldown setup is open, when it is.
+    @State private var longCooldownSetup: LongCooldownSetupReason?
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Next hack reminder", isOn: $engine.nextHackReminderEnabled)
+                if engine.nextHackReminderEnabled {
+                    Toggle("Alert on the Dynamic Island", isOn: $engine.nextHackReminderAlerts)
+                }
+                if engine.nextHackReminderEnabled, engine.nextHackReminderAlerts {
+                    Picker("Alert before it ends", selection: $engine.nextHackReminderLead) {
+                        ForEach(AppPreferences.nextHackReminderLeads, id: \.self) { seconds in
+                            // Formatted by the system in the iPhone's language.
+                            Text(verbatim: Duration.seconds(seconds)
+                                .formatted(.units(allowed: [.seconds], width: .wide)))
+                                .tag(seconds)
+                        }
+                    }
+                }
+            } footer: {
+                if engine.nextHackReminderEnabled,
+                   !engine.liveActivityEnabled || !engine.activity.areActivitiesEnabled {
+                    Text("The Dynamic Island is off, so the reminder shows only in the floating window, whose last seconds turn orange.")
+                        .foregroundStyle(.orange)
+                } else if engine.nextHackReminderEnabled, !engine.nextHackReminderAlerts {
+                    Text("The countdown still shows and its last seconds turn orange. The Dynamic Island does not open by itself and no sound plays.")
+                }
+            }
+            // The window draws a countdown for either: short cooldowns, or
+            // long ones while they are shown.
+            if engine.nextHackReminderEnabled || (engine.longCooldownRemindersEnabled && engine.showsLongCooldowns) {
+                windowStyleSection
+            }
+            LongCooldownSettingsSection(engine: engine, setup: $longCooldownSetup)
+            LongCooldownReminderList(engine: engine)
+        }
+        .longCooldownSetup($longCooldownSetup, engine: engine)
+        .navigationTitle("Next hack reminder")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The style the floating window draws the countdown in, with a picture
+    /// of the window in it.
+    private var windowStyleSection: some View {
+        Section {
+            Picker("Floating window style", selection: $engine.floatingCountdownStyle) {
+                ForEach(FloatingCountdownStyle.allCases, id: \.self) { style in
+                    Text(style.title).tag(style)
+                }
+            }
+            CountdownStyleExampleRow(pip: engine.pip, style: engine.floatingCountdownStyle)
+        }
+    }
+}
+
+extension FloatingCountdownStyle {
+    var title: LocalizedStringKey {
+        switch self {
+        case .border: "Border"
+        case .blocks: "Blocks"
+        case .badge: "Badge"
+        case .colour: "Color"
+        case .borderAndBadge: "Border and badge"
+        }
+    }
+}
+
+/// The floating window in `style` between hacks, drawn once by the renderer
+/// the window uses, at the canvas's own size, and again only when the style
+/// or the canvas changes.
+private struct CountdownStyleExampleRow: View {
+    /// Observed for its canvas, which the floating window's settings change.
+    @ObservedObject var pip: GlyphPiPController
+    let style: FloatingCountdownStyle
+    @State private var image: CGImage?
+    @State private var drawn: (FloatingCountdownStyle, PiPCanvasConfiguration)?
+
+    private var canvas: PiPCanvasConfiguration { pip.canvas }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(decorative: image, scale: CGFloat(canvas.resolution)).resizable().interpolation(.high)
+                    .aspectRatio(CGFloat(canvas.width) / CGFloat(canvas.height), contentMode: .fit)
+                    // The renderer rounds for a 9-unit corner; the picture is
+                    // clipped to the same corner at the size it is shown.
+                    .mask {
+                        GeometryReader { proxy in
+                            RoundedRectangle(cornerRadius: PiPCanvasConfiguration.windowCornerRadius
+                                             * proxy.size.width / CGFloat(canvas.width), style: .continuous)
+                        }
+                    }
+            } else {
+                Color.clear.frame(height: 1)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(Text("Floating window preview"))
+        .onAppear(perform: draw)
+        .onChange(of: style) { _, _ in draw() }
+        .onChange(of: canvas) { _, _ in draw() }
+    }
+
+    private func draw() {
+        if let drawn, drawn.0 == style, drawn.1 == canvas, image != nil { return }
+        image = CountdownStyleExample.picture(style, canvas: canvas, uptime: ProcessInfo.processInfo.systemUptime)
+        drawn = (style, canvas)
     }
 }
 
@@ -310,6 +456,7 @@ struct AlbumRecordingSettingsPage: View {
 
 struct BugReportsSettingsPage: View {
     @ObservedObject var engine: CaptureEngine
+    @State private var recognitionSelection = RecognitionEngineSelection(AppPreferences())
     private var isBusy: Bool { settingsBusy(engine) }
 
     var body: some View {
@@ -317,6 +464,9 @@ struct BugReportsSettingsPage: View {
             Section {
                 Toggle("Save logs and screenshots", isOn: $engine.sessionDiagnosticsEnabled)
                     .disabled(isBusy)
+                if engine.sessionDiagnosticsEnabled {
+                    SaveGearPicturesToggle(engine: engine, results: engine.results)
+                }
                 Toggle("Record the screen", isOn: Binding(
                     get: { engine.debugRecordingEnabled }, set: { engine.setDebugRecording($0) }))
                     .disabled(isBusy || !engine.sessionDiagnosticsEnabled)
@@ -345,13 +495,31 @@ struct BugReportsSettingsPage: View {
                     SessionReportsView(activeFolder: engine.isCapturing || engine.isStopping
                                        ? engine.evidenceFolder : nil)
                 }
+                NavigationLink {
+                    RecognitionEngineSettingsPage(engine: engine)
+                } label: {
+                    LabeledContent("Recognition engine") {
+                        Text(verbatim: recognitionSelection.label)
+                    }
+                }
                 NavigationLink("Diagnostics") { DiagnosticsView(engine: engine) }
-            } footer: {
-                Text("Technical readouts for testing and bug reports.")
             }
         }
+        .onReceive(RecognitionEngineSelection.changes) { recognitionSelection = $0 }
         .navigationTitle("Bug reports")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct SaveGearPicturesToggle: View {
+    @ObservedObject var engine: CaptureEngine
+    @ObservedObject var results: HackResults
+
+    var body: some View {
+        if results.readsGear || !engine.assistsGlyphs {
+            Toggle("Save item panel pictures", isOn: $results.savesGearPictures)
+                .disabled(settingsBusy(engine))
+        }
     }
 }
 
@@ -360,12 +528,9 @@ private struct RecordingWarningExplanation: View {
     @ObservedObject var engine: CaptureEngine
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Warns once at 90% of the size limit or with one minute remaining.")
-            if engine.recordingWarnings.notificationsAllowed == false {
-                Text("Notifications are off. Warnings will appear in this app. Allow notifications in Settings to see them while playing.")
-                    .foregroundStyle(.orange)
-            }
+        if engine.recordingWarnings.notificationsAllowed == false {
+            Text("Notifications are off. Warnings will appear in this app. Allow notifications in Settings to see them while playing.")
+                .foregroundStyle(.orange)
         }
     }
 }

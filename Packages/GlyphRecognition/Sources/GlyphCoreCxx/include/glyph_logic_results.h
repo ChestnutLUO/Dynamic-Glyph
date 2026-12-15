@@ -267,6 +267,7 @@ typedef struct gl_result_hack {
     gc_opt_double inputStartedAt;
     gc_opt_double inputEndedAt;
     gc_opt_double inputSeconds;
+    bool speedBonusContradiction;
 } gl_result_hack;
 
 /** `HackResultTracker.Policy`. */

@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import Testing
 import Vision
@@ -1068,9 +1069,13 @@ struct CxxGearTests {
             display.update(waiting: queue.waiting, reading: false, associationUncertain: false, at: 1.1)
             display.update(waiting: queue.waiting, reading: true, associationUncertain: false, at: 2)
             display.finished(queue.close(displayGroup()))
-            for time in [4.0, 4.05, 4.4, 5, 7.9] {
-                display.update(waiting: queue.waiting, reading: true, associationUncertain: false, at: time)
+            for time in [4.0, 4.05, 4.4, 5] {
+                display.update(waiting: queue.waiting, reading: false, associationUncertain: false, at: time)
             }
+            display.update(waiting: queue.waiting, reading: true, associationUncertain: false, at: 5.96)
+            display.update(waiting: queue.waiting, reading: false, associationUncertain: false, at: 6.5)
+            display.update(waiting: queue.waiting, reading: true, associationUncertain: true, at: 7)
+            display.update(waiting: [], reading: true, associationUncertain: false, at: 7.5)
             display.update(waiting: queue.waiting, reading: false, associationUncertain: false, at: 8)
             display.ended(hackID: 2, at: 9)
             display.update(waiting: [], reading: false, associationUncertain: false, at: 9)
@@ -1291,6 +1296,55 @@ struct CxxGearTests {
         }
     }
 
+    @Test("A Bonus title under the portal's name, and every case of GearBonusTitleUnderNameTests, read the same",
+          arguments: GameLanguage.allCases)
+    func bonusTitleUnderName(_ language: GameLanguage) {
+        typealias Cases = GearBonusTitleUnderNameTests
+        let title = Cases.bonusTitles[language] ?? "Bonus items:"
+        func retitled(_ lines: [ResultTextLine]) -> [ResultTextLine] {
+            lines.map { $0.text == "Bonus items:" ? ResultTextLine(text: title, confidence: $0.confidence, x: $0.x,
+                                                                    y: $0.y, width: $0.width, height: $0.height) : $0 }
+        }
+        let panels = [(Cases.oneItem, Cases.oneItemBounds), (Cases.fourItems, Cases.fourItemsBounds),
+                      (Cases.noEffect, Cases.noEffectBounds)]
+        let compared = Self.compare("bonusTitleUnderName \(language)") { rig in
+            let parser = rig.parser(language)
+            for (lines, bounds) in panels {
+                parser.read(lines: lines, bounds: bounds, at: 1)
+                let read = parser.read(lines: retitled(lines), bounds: bounds, at: 1)
+                for line in lines { parser.position(of: line, in: read.bodyBounds ?? bounds) }
+            }
+            for sample in Cases.unchanged { parser.read(lines: sample.lines, bounds: sample.bounds, at: 1) }
+            // The second line's place, every half thousandth across both edges.
+            for step in 0...60 {
+                let center = 0.040 + Double(step) * 0.0005
+                parser.read(lines: [Cases.name, Cases.bonusTitle(title, at: center), Cases.effect, Cases.lowItem],
+                            bounds: Cases.oneItemBounds, at: 1)
+            }
+            for confidence in [0.29, 0.3, 0.49, 0.5, 0.69, 0.7, 1] {
+                parser.read(lines: [Cases.name, Cases.bonusTitle(title, confidence: confidence), Cases.effect,
+                                    Cases.lowItem], bounds: Cases.oneItemBounds, at: 1)
+            }
+        }
+        #expect(compared > 100)
+    }
+
+    @Test("A panel keeps the title under the name alike: every tracker case, through a session and the display")
+    func bonusTitleUnderNameTracked() {
+        typealias Cases = GearBonusTitleUnderNameTests
+        let compared = Self.compare("bonusTitleUnderNameTracked") { rig in
+            for sample in Cases.trackedCases {
+                guard let group = Cases.track(rig, sample.reads) else { continue }
+                let session = rig.session()
+                session.enqueue(hackID: 1, at: 1)
+                let display = rig.display()
+                display.finished(session.close(group))
+                display.update(waiting: session.waiting, reading: false, associationUncertain: false, at: group.closedAt)
+            }
+        }
+        #expect(compared > 100)
+    }
+
     // MARK: - Entry facts across the ABI
 
     @Test("Intrinsic rarity, rarity meters and summary counts agree with Swift")
@@ -1313,8 +1367,12 @@ struct CxxGearTests {
                 panels.append(.init(stage: level == .known ? .portal : .bonus, entries: [entry], partial: false))
             }
         }
-        for set in [[], panels, Array(panels.prefix(2)), [panels[1], panels[0]],
-                       [GearDropSummary.Panel(stage: .portal, entries: [], partial: true), panels[4]]] {
+        var underName = panels[4]
+        underName.bonusTitleUnderName = true
+        let sets = [[], panels, Array(panels.prefix(2)), [panels[1], panels[0]],
+                    [GearDropSummary.Panel(stage: .portal, entries: [], partial: true), panels[4]], [underName],
+                    [panels[0], underName]] + GearBonusTitleUnderNameTests.completeness.map(\.panels)
+        for set in sets {
             let summary = GearDropSummary(groupID: 3, startedAt: 1, closedAt: 2, closeReason: "test", hackID: 4,
                                           association: .ordered, panels: set)
             let arena = CxxGearArena()
@@ -1324,6 +1382,7 @@ struct CxxGearTests {
                 #expect(Int(gl_gear_summary_unidentified_quantity(&value)) == summary.unidentifiedQuantity)
                 #expect(gl_gear_summary_panels_read_in_full(&value) == summary.panelsReadInFull)
                 #expect(gl_gear_summary_both_panels_read(&value) == summary.bothPanelsRead)
+                #expect(gl_gear_summary_drop_read_in_full(&value) == summary.dropReadInFull)
                 #expect(CxxGearValues.summary(value) == summary)
             }
         }
@@ -1588,6 +1647,172 @@ struct CxxGearTests {
         print("C++ gear: Vision fixture outputs compared: \(compared) from \(lineCount) lines in \(sets.count) reads, \(boxes) quantity boxes")
     }
 
+    // MARK: - A map countdown behind the panel
+
+    static let cxxReaderLogic = GearDropScreenReader.Logic(
+        textParser: { CxxGearDropTextParser(language: $0) },
+        position: { CxxGearDropTextParser.position(of: $0, in: $1) }, text: { CxxGameText($0) })
+
+    @Test("A map countdown is no row in either arm: not unreadable, not part of an item, not a physical row",
+          arguments: GameLanguage.allCases)
+    func countdownLines(_ language: GameLanguage) {
+        let bounds = GearDropRecognitionTests.countdownBounds
+        let item = ResultTextLine(text: "L8 x2 Resonator", confidence: 1, x: 0.58, y: 0.4201, width: 0.20, height: 0.014)
+        func lookalike(_ text: String) -> ResultTextLine {
+            ResultTextLine(text: text, confidence: 1, x: 0.58, y: 0.4201, width: 0.38, height: 0.014)
+        }
+        let extras: [[ResultTextLine]] = [[]]
+            + ["6d 12h", "12h 30m", "45m", "6d12h", " 6d  12h ", "999s"].map { [GearDropRecognitionTests.countdownLine($0)] }
+            + ["6d 12h", "6d12h", "45m"].map { [item, GearDropRecognitionTests.countdownLine($0)] }
+            + ["6d 12h x2 Resonator", "Placeholder", "12 x3", "6d 12h 30m", "6 d", "1234d", "6D 12H", "6d-12h", "d"]
+                .map { [lookalike($0)] }
+        Self.compare("countdown \(language)") { rig in
+            let parser = rig.parser(language)
+            for extra in extras {
+                parser.read(lines: GearDropRecognitionTests.countdownPanelLines(adding: extra), bounds: bounds, at: 1)
+            }
+        }
+        let swiftText = GameText(language), cxxText = CxxGameText(language)
+        for text in GearDropRecognitionTests.countdowns + GearDropRecognitionTests.notCountdowns {
+            #expect(cxxText.isCountdown(text) == swiftText.isCountdown(text), "\(text)")
+            #expect(swiftText.isCountdown(text) == GearDropRecognitionTests.countdowns.contains(text), "\(text)")
+        }
+        guard language == .english else { return }
+        for logic in [GearDropScreenReader.Logic.swift, Self.cxxReaderLogic] {
+            let parser = logic.textParser(.english)
+            let read = parser.read(lines: GearDropRecognitionTests.countdownPanelLines(
+                adding: [GearDropRecognitionTests.countdownLine()]), bounds: bounds, at: 1)
+            #expect(read.entries.count == 5 && read.unreadableRows == 0)
+            let shared = parser.read(lines: GearDropRecognitionTests.countdownPanelLines(
+                adding: [item, GearDropRecognitionTests.countdownLine()]), bounds: bounds, at: 1)
+            #expect(shared.unreadableRows == 0 && shared.entries.first { $0.position == 5 }?.item == "Resonator")
+            for (text, unreadable) in [("6d 12h x2 Resonator", 0), ("Placeholder", 1), ("12 x3", 1)] {
+                let other = parser.read(lines: GearDropRecognitionTests.countdownPanelLines(adding: [lookalike(text)]),
+                                        bounds: bounds, at: 1)
+                #expect(other.unreadableRows == unreadable, "\(text)")
+            }
+            let reader = GearDropScreenReader(language: .english, logic: logic)
+            let lines = Array(GearDropRecognitionTests.countdownPanelLines().dropLast())
+            #expect(reader.rowPositions(in: lines + [GearDropRecognitionTests.countdownLine()], bounds: bounds)
+                        == [0, 1, 2, 3])
+        }
+    }
+
+    /// The `four-bonus` fixture, five items with the third row's right cell
+    /// empty, with an owned "6d 12h" drawn in that cell where the report's
+    /// countdown showed.
+    static func countdownFrame() throws -> CGImage {
+        let data = try Data(contentsOf: ReferenceData.fixturesDirectory.appendingPathComponent("Gear/four-bonus.png"))
+        let original = try #require(ImageDecoder.cgImage(from: data))
+        let context = try #require(CGContext(data: nil, width: original.width, height: original.height,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.draw(original, in: CGRect(x: 0, y: 0, width: original.width, height: original.height))
+        context.translateBy(x: 0, y: CGFloat(original.height))
+        context.scaleBy(x: 1, y: -1)
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        context.textPosition = CGPoint(x: 0.829 * Double(original.width), y: 0.437 * Double(original.height))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "6d 12h", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 17, nil),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.9, alpha: 1)
+        ]))
+        CTLineDraw(line, context)
+        return try #require(context.makeImage())
+    }
+
+    @Test("A drawn countdown in a panel's empty cell changes no read, and a constrained read rereads no row",
+          .enabled(if: CxxGearTests.visionAvailable, "Vision text recognition is unavailable"))
+    func countdownFrameReads() throws {
+        let frame = try Self.countdownFrame()
+        let data = try Data(contentsOf: ReferenceData.fixturesDirectory.appendingPathComponent("Gear/four-bonus.png"))
+        let original = try #require(ImageDecoder.cgImage(from: data))
+        let bounds = try #require(try GearDropScreenReader().bounds(in: frame))
+        var readings: [GearDropFrameEvidence] = []
+        for logic in [GearDropScreenReader.Logic.swift, Self.cxxReaderLogic] {
+            for retries in [false, true] {
+                func read(_ image: CGImage) throws -> GearPanelReading {
+                    try GearDropScreenReader.reading(image, bounds: bounds, sourceTime: 1,
+                        languages: GameLanguageMemory(language: .english, isAutomatic: false), retries: retries,
+                        rereadsUnreadableRows: true, logic: logic)
+                }
+                let drawn = try read(frame), plain = try read(original)
+                #expect(drawn.evidence.entries.count == 5 && drawn.evidence.unreadableRows == 0,
+                        "retries \(retries): \(drawn.evidence.unreadableRows) unreadable")
+                #expect(drawn.evidence.entries == plain.evidence.entries)
+                if !retries {
+                    #expect(!drawn.passes.contains { $0.purpose == .row }, "\(drawn.passes.map(\.purpose))")
+                }
+                readings.append(drawn.evidence)
+            }
+        }
+        #expect(readings[0] == readings[2] && readings[1] == readings[3], "the two arms read alike")
+    }
+
+    // MARK: - A Bonus title under the portal's name
+
+    /// The `five-bonus` fixture as the panel a drop with only bonus items
+    /// shows: everything under the panel's top border moved down by 0.027 of
+    /// the frame, the band it leaves painted in the panel's own colour, and an
+    /// owned placeholder name drawn there as the first title line, so the
+    /// fixture's "Bonus items:" becomes the second.
+    static func bonusUnderNameFrame() throws -> (frame: CGImage, original: CGImage, bounds: GearDropPanelBounds) {
+        let data = try Data(contentsOf: ReferenceData.fixturesDirectory.appendingPathComponent("Gear/five-bonus.png"))
+        let original = try #require(ImageDecoder.cgImage(from: data))
+        let bounds = try #require(try GearDropScreenReader().bounds(in: original))
+        let width = original.width, height = original.height
+        let top = Int((bounds.top * Double(height)).rounded()), bottom = Int((bounds.bottom * Double(height)).rounded())
+        let shift = Int((0.027 * Double(height)).rounded())
+        let cut = top + 6
+        let body = try #require(original.cropping(to: CGRect(x: 0, y: cut, width: width, height: bottom + 4 - cut)))
+        let fill = try ImageDecoder.decodeColor(original, in: CGRect(x: 40, y: cut + 2, width: 1, height: 1))
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.draw(original, in: CGRect(x: 0, y: 0, width: width, height: height))
+        // Core Graphics draws from the bottom; the rectangles below are from the top.
+        func fromTop(_ y: Int, _ rows: Int) -> CGFloat { CGFloat(height - y - rows) }
+        context.draw(body, in: CGRect(x: 0, y: fromTop(cut + shift, body.height), width: CGFloat(width),
+                                      height: CGFloat(body.height)))
+        context.setFillColor(CGColor(red: Double(fill.pixels[0]) / 255, green: Double(fill.pixels[1]) / 255,
+                                     blue: Double(fill.pixels[2]) / 255, alpha: 1))
+        context.fill(CGRect(x: 24, y: fromTop(cut, shift), width: CGFloat(width - 48), height: CGFloat(shift)))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Some Portal", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 20, nil),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0.72, green: 0.70,
+                                                                                         blue: 0.95, alpha: 1)
+        ]))
+        let lineWidth = CTLineGetTypographicBounds(line, nil, nil, nil)
+        context.textPosition = CGPoint(x: (Double(width) - lineWidth) / 2,
+                                       y: Double(fromTop(top + Int((0.028 * Double(height)).rounded()) + 7, 0)))
+        CTLineDraw(line, context)
+        return (try #require(context.makeImage()), original, bounds)
+    }
+
+    @Test("A drawn panel with the Bonus title under a name reads as the Bonus panel it is, in both arms",
+          .enabled(if: CxxGearTests.visionAvailable, "Vision text recognition is unavailable"))
+    func bonusUnderNameFrameReads() throws {
+        let (frame, original, originalBounds) = try Self.bonusUnderNameFrame()
+        let bounds = try #require(try GearDropScreenReader().bounds(in: frame))
+        #expect(bounds.top == originalBounds.top, "\(bounds) from \(originalBounds)")
+        #expect(abs(bounds.bottom - originalBounds.bottom - 0.027) < 0.003, "\(bounds) from \(originalBounds)")
+        var readings: [GearDropFrameEvidence] = []
+        for logic in [GearDropScreenReader.Logic.swift, Self.cxxReaderLogic] {
+            for retries in [false, true] {
+                func read(_ image: CGImage, _ bounds: GearDropPanelBounds) throws -> GearPanelReading {
+                    try GearDropScreenReader.reading(image, bounds: bounds, sourceTime: 1,
+                        languages: GameLanguageMemory(language: .english, isAutomatic: false), retries: retries,
+                        rereadsUnreadableRows: true, logic: logic)
+                }
+                let drawn = try read(frame, bounds).evidence, plain = try read(original, originalBounds).evidence
+                #expect(plain.stage == .bonus && plain.entries.count == 3 && plain.unreadableRows == 0)
+                #expect(drawn.stage == .bonus && drawn.bodyOffset == 0.027 && drawn.titleLanguage == .english
+                            && drawn.bounds == bounds, "retries \(retries): \(drawn)")
+                #expect(drawn.entries == plain.entries && drawn.unreadableRows == 0, "retries \(retries): \(drawn)")
+                readings.append(drawn)
+            }
+        }
+        #expect(readings[0] == readings[2] && readings[1] == readings[3], "the two arms read alike")
+    }
+
     // MARK: - Random walk
 
     struct SplitMix64: RandomNumberGenerator {
@@ -1686,7 +1911,8 @@ struct CxxGearTests {
                     sourceTime: source, stage: stage,
                     bounds: random.chance(50) ? GearDropPanelBounds(top: 0.29, bottom: 0.46) : nil,
                     entries: entries, unreadableRows: random.chance(20) ? random.below(3) : 0,
-                    effects: random.pick(effects), titleLanguage: random.pick([nil, GameLanguage.english, .japanese]))
+                    effects: random.pick(effects), titleLanguage: random.pick([nil, GameLanguage.english, .japanese]),
+                    bodyOffset: random.pick([Double?.none, nil, 0.027]))
                 let enqueue = random.chance(50)
                 close(tracker.accept(evidence))
                 if schedule.shouldSave(stage: stage, at: source), enqueue {
@@ -1727,13 +1953,14 @@ struct CxxGearTests {
             Self.walk(rig, seed: seed)
             if rig.name == "swift" { oracle = rig.recorder.outputs }
         }
-        var groups = 0, confirmed = 0, attached = 0, repeated = 0, settledFrames = 0
+        var groups = 0, confirmed = 0, attached = 0, repeated = 0, settledFrames = 0, underName = 0
         var reasons: Set<String> = [], dispositions: Set<String> = []
         for output in oracle {
             switch output {
             case .summary(let summary?):
                 groups += 1
                 confirmed += summary.panels.reduce(0) { $0 + $1.entries.count }
+                underName += summary.panels.filter(\.bonusTitleUnderName).count
                 if summary.hackID != nil { attached += 1 }
                 if summary.association == .repeatedBonus { repeated += 1 }
                 reasons.insert(summary.closeReason)
@@ -1745,11 +1972,104 @@ struct CxxGearTests {
             }
         }
         // The walk must reach the rules it is meant to compare.
-        #expect(groups > 20 && confirmed > 20 && attached > 0 && dispositions.count == 5 && settledFrames > 0)
+        #expect(groups > 20 && confirmed > 20 && attached > 0 && dispositions.count == 5 && settledFrames > 0
+                && underName > 0)
         print("C++ gear: random walk seed \(seed): \(Self.walkSteps) steps, \(compared) outputs compared; "
               + "\(groups) summaries with \(confirmed) settled entries, \(attached) attached, "
-              + "\(repeated) repeated Bonus; \(settledFrames) settled-panel states; "
+              + "\(repeated) repeated Bonus, \(underName) panels under the name; \(settledFrames) settled-panel states; "
               + "reasons \(reasons.sorted()); dispositions \(dispositions.sorted())")
+    }
+
+    // MARK: - Body-backed portal title when Vision scores CJK at 0.5
+
+    @Test("Body-backed unconfident portal title matches between Swift and C++ across languages and logged values",
+          arguments: GameLanguage.allCases)
+    func unconfidentTitleBodyBackedParity(_ language: GameLanguage) {
+        let bounds = GearDropPanelBounds(top: 0.314735, bottom: 0.482117)
+        let title = { (text: String, confidence: Double) in
+            ResultTextLine(text: text, confidence: confidence, x: 0.41, y: 0.332, width: 0.18, height: 0.020)
+        }
+        let body: [ResultTextLine] = [
+            ResultTextLine(text: "ITO EN (-) applied.", confidence: 1, x: 0.34, y: 0.368, width: 0.32, height: 0.022),
+            ResultTextLine(text: "L8 x1 Ultra Strike", confidence: 1, x: 0.13, y: 0.408, width: 0.33, height: 0.018),
+            ResultTextLine(text: "L8 x2 XMP Burster", confidence: 1, x: 0.52, y: 0.408, width: 0.38, height: 0.018),
+            ResultTextLine(text: "L8 x1 Resonator", confidence: 1, x: 0.13, y: 0.445, width: 0.35, height: 0.015),
+        ]
+        let bonusSecond = ResultTextLine(text: "Bonus items:", confidence: 1, x: 0.34, y: 0.365, width: 0.25, height: 0.014)
+        let lowerBody = [
+            ResultTextLine(text: "L8 x1 Ultra Strike", confidence: 1, x: 0.13, y: 0.435, width: 0.33, height: 0.018),
+        ]
+        let cases: [[ResultTextLine]] = [
+            [title("测试牌坊", 0.5)] + body,
+            [title("测试牌坊", 0.3)] + body,
+            [title("测试牌坊", 0.5)],
+            [title("测试牌坊", 0.5), ResultTextLine(text: "x2 Unknown", confidence: 1, x: 0.13, y: 0.408, width: 0.33, height: 0.018)],
+            [title("Bonus items:", 0.5)] + body,
+            [title("Bonvs items:", 0.5)] + body,
+            [title("Bounty Claimed", 0.5)] + body,
+            [title("奖励物品:", 0.5)] + body,
+            [title("ボーナスアイテム:", 0.5)] + body,
+            [title("测试牌坊", 0.5), bonusSecond] + lowerBody,
+            body,
+        ]
+        Self.compare("unconfident title \(language)") { rig in
+            let parser = rig.parser(language)
+            for lines in cases {
+                parser.read(lines: lines, bounds: bounds, at: 150993.982)
+            }
+        }
+        if language == .english {
+            for logic in [GearDropScreenReader.Logic.swift, Self.cxxReaderLogic] {
+                let parser = logic.textParser(.english)
+                let portal = parser.read(lines: cases[0], bounds: bounds, at: 150993.982)
+                #expect(portal.stage == .portal && portal.entries.count == 3 && portal.effects == ["ITO EN (-)"])
+                #expect(parser.read(lines: cases[2], bounds: bounds, at: 1).stage == .unknown)
+                #expect(parser.read(lines: cases[4], bounds: bounds, at: 1).stage == .unknown)
+                #expect(parser.read(lines: cases[6], bounds: bounds, at: 1).stage == .unknown)
+                let combined = parser.read(lines: cases[9], bounds: bounds, at: 1)
+                #expect(combined.stage == .bonus && combined.bodyOffset == GearDropTextParser.secondTitleHeight
+                        && combined.entries.count == 1)
+            }
+        }
+    }
+
+    @Test("Synthetic drawn CJK-only title at 0.5 reads identically in Swift and C++ reader logic",
+          .enabled(if: CxxGearTests.visionAvailable, "Vision text recognition is unavailable"))
+    func syntheticCjkTitleReaderParity() throws {
+        let data = try Data(contentsOf: ReferenceData.fixturesDirectory.appendingPathComponent("Gear/four-base.png"))
+        let original = try #require(ImageDecoder.cgImage(from: data))
+        let context = try #require(CGContext(data: nil, width: original.width, height: original.height,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.draw(original, in: CGRect(x: 0, y: 0, width: original.width, height: original.height))
+        context.translateBy(x: 0, y: CGFloat(original.height))
+        context.scaleBy(x: 1, y: -1)
+        context.setFillColor(CGColor(red: 0.06, green: 0.06, blue: 0.12, alpha: 1))
+        context.fill(CGRect(x: 20, y: 399, width: 522, height: 44))
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "测试牌坊", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String):
+                CTFontCreateWithName("PingFangTC-Regular" as CFString, 18, nil),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String):
+                CGColor(red: 0.75, green: 0.70, blue: 0.95, alpha: 1)
+        ]))
+        context.textPosition = CGPoint(x: (CGFloat(original.width) - CTLineGetTypographicBounds(line, nil, nil, nil)) / 2,
+                                       y: 433)
+        CTLineDraw(line, context)
+        let frame = try #require(context.makeImage())
+        let bounds = try #require(try GearDropScreenReader().bounds(in: frame))
+        var evidences: [GearDropFrameEvidence] = []
+        for logic in [GearDropScreenReader.Logic.swift, Self.cxxReaderLogic] {
+            let reading = try GearDropScreenReader.reading(frame, bounds: bounds, sourceTime: 1,
+                titleMemory: GearTitleLanguageMemory(),
+                languages: GameLanguageMemory(language: .english, isAutomatic: true),
+                retries: true, rereadsUnreadableRows: true, lean: true, logic: logic)
+            #expect(reading.evidence.stage == .portal && reading.evidence.entries.count == 2
+                    && reading.evidence.unreadableRows == 0 && !reading.untitledPanel)
+            #expect(reading.passes.count <= 4)
+            evidences.append(reading.evidence)
+        }
+        #expect(evidences[0] == evidences[1], "Swift and C++ reader arms must agree")
     }
 }
 

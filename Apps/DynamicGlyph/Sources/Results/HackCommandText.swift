@@ -2,6 +2,12 @@ import Foundation
 import GlyphRecognition
 
 extension HackCommandSummary {
+    /// Whether this summary carries a command, drone mode or uncertainty worth
+    /// showing on a hack card; ordinary hacks with no command stay quiet.
+    var hasNotableCommand: Bool {
+        mode == .drone || presentation.status != .noCommandObserved || gear.status != .noCommandObserved
+    }
+
     /// One line for a hack's card: what was seen, that none was, or that it
     /// may have been missed. Nil is a hack saved before commands were read.
     static func cardText(_ commands: HackCommandSummary?) -> String {

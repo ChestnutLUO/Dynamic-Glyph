@@ -442,5 +442,95 @@ struct CxxSlotStripTests {
         #expect(reading.status == GC_SLOT_BAND_UNAVAILABLE)
         #expect(reading.slotCount == 0 && reading.highlightedIndex == -1)
         #expect(!gc_timer_bar(empty, 1311, &layout))
+
+        let emptyNV12 = gc_frame_planes(base: nil, bytesPerRow: 0, chroma: nil, chromaBytesPerRow: 0,
+                                        width: 0, height: 0, bgra: false, videoRange: false)
+        gc_slot_strip_read_nv12(emptyNV12, &layout, &reading)
+        #expect(reading.status == GC_SLOT_BAND_UNAVAILABLE)
+        #expect(reading.slotCount == 0 && reading.highlightedIndex == -1)
+        #expect(!gc_timer_bar_nv12(emptyNV12, &layout))
+    }
+
+    @Test("Native NV12 slot strip and timer bar match gc_rgb_from_nv12 bit for bit across all fixtures",
+          arguments: [CxxEngineTests.PlaneFormat.nv12Full, CxxEngineTests.PlaneFormat.nv12Video])
+    func nativeNV12MatchesConvertedRGB(format: CxxEngineTests.PlaneFormat) throws {
+        var layout = gc_layout_default()
+        var totalChecked = 0
+        var okCount = 0
+        var timerCount = 0
+        var coverCount = 0
+        for folder in Self.fixtureFolders {
+            for url in try Self.fixtureImages(in: folder) {
+                let data = try Data(contentsOf: url)
+                let image = try #require(ImageDecoder.cgImage(from: data), "\(folder)/\(url.lastPathComponent)")
+                let buffer = try CxxEngineTests.pixelBuffer(image, format: format)
+                try CxxEngineTests.withPlanes(buffer, format: format) { planes in
+                    let videoRange = format == .nv12Video
+                    let width = Int32(planes.width), height = Int32(planes.height)
+                    let rows = min(Int(height), Int((layout.inputTimerBarBottom * Double(height)).rounded(.up)))
+                    let yPtr = planes.base.assumingMemoryBound(to: UInt8.self)
+                    let cPtr = try #require(planes.chroma).assumingMemoryBound(to: UInt8.self)
+                    let nv12 = gc_frame_planes(
+                        base: yPtr, bytesPerRow: Int32(planes.bytesPerRow),
+                        chroma: cPtr, chromaBytesPerRow: Int32(planes.chromaBytesPerRow),
+                        width: width, height: height, bgra: false, videoRange: videoRange)
+
+                    // Native NV12 path
+                    var nativeReading = gc_slot_reading()
+                    gc_slot_strip_read_nv12(nv12, &layout, &nativeReading)
+                    let nativeTimer = gc_timer_bar_nv12(nv12, &layout)
+
+                    // Reference path: gc_rgb_from_nv12 + gc_slot_strip_read + gc_timer_bar
+                    var rgb = [UInt8](repeating: 0, count: Int(width) * rows * 3)
+                    rgb.withUnsafeMutableBufferPointer { out in
+                        gc_rgb_from_nv12(yPtr, Int32(planes.bytesPerRow), cPtr, Int32(planes.chromaBytesPerRow),
+                                         width, height, 0, Int32(rows), videoRange, out.baseAddress)
+                    }
+                    var refReading = gc_slot_reading()
+                    let refTimer = rgb.withUnsafeBufferPointer { buf -> Bool in
+                        let img = gc_color_image(data: buf.baseAddress, width: width, height: Int32(rows),
+                                                 bytesPerRow: width * 3, bytesPerPixel: 3,
+                                                 redOffset: 0, greenOffset: 1, blueOffset: 2)
+                        gc_slot_strip_read(img, height, &layout, &refReading)
+                        return gc_timer_bar(img, height, &layout)
+                    }
+
+                    let label = Comment(rawValue: "\(format.rawValue) \(folder)/\(url.lastPathComponent)")
+                    #expect(nativeReading.status == refReading.status, label)
+                    #expect(nativeReading.slotCount == refReading.slotCount, label)
+                    #expect(nativeReading.highlightedIndex == refReading.highlightedIndex, label)
+                    #expect(nativeReading.hasInputTimerBar == refReading.hasInputTimerBar, label)
+                    #expect(nativeReading.isPartlyCovered == refReading.isPartlyCovered, label)
+                    #expect(nativeReading.windowSide == refReading.windowSide, label)
+                    #expect(nativeReading.coveredFrom == refReading.coveredFrom, label)
+                    #expect(nativeReading.coveredTo == refReading.coveredTo, label)
+                    #expect(nativeReading.hasPartialRow == refReading.hasPartialRow, label)
+                    #expect(nativeReading.partialCount == refReading.partialCount, label)
+                    #expect(nativeReading.partialHighlightedMarker == refReading.partialHighlightedMarker, label)
+                    #expect(nativeReading.hasPartialTimerBar == refReading.hasPartialTimerBar, label)
+                    #expect(nativeTimer == refTimer, label)
+                    let nativeCenters = withUnsafeBytes(of: nativeReading.markerCentersX) {
+                        Array($0.bindMemory(to: Double.self))
+                    }
+                    let refCenters = withUnsafeBytes(of: refReading.markerCentersX) {
+                        Array($0.bindMemory(to: Double.self))
+                    }
+                    #expect(nativeCenters == refCenters, label)
+                    let nativePartial = withUnsafeBytes(of: nativeReading.partialCentersX) {
+                        Array($0.bindMemory(to: Double.self))
+                    }
+                    let refPartial = withUnsafeBytes(of: refReading.partialCentersX) {
+                        Array($0.bindMemory(to: Double.self))
+                    }
+                    #expect(nativePartial == refPartial, label)
+
+                    totalChecked += 1
+                    if nativeReading.status == GC_SLOT_OK { okCount += 1 }
+                    if nativeTimer { timerCount += 1 }
+                    if nativeReading.windowSide != GC_WINDOW_NONE { coverCount += 1 }
+                }
+            }
+        }
+        #expect(totalChecked >= 60 && okCount > 0 && timerCount > 0 && coverCount > 0)
     }
 }

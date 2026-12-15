@@ -21,21 +21,27 @@ struct StatisticsRangeHeader: View {
     /// The zoomed bar's focus window; nil for the normal bar.
     @State private var zoom: StatisticsTimeline.Zoom?
     @State private var feedback = StatisticsTimelineFeedback()
+    @State private var showsTimeline = false
 
     private var shown: StatisticsSelection { draft ?? selection }
     private var matched: StatisticsRange.Preset? {
         shown.matchedPreset(now: now, oldest: history.oldest)
     }
+    private var isTimelineExpanded: Bool {
+        !history.isEmpty && (showsTimeline || matched == nil || zoom != nil || draft != nil)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             periodControl
-            StatisticsTimelineBar(selection: $selection, draft: $draft, zoom: $zoom, feedback: $feedback,
-                                  ticks: ticks, oldest: history.oldest, now: now, matched: matched,
-                                  choose: select)
-                .padding(.top, 12)
             readout
-                .padding(.top, 12)
+                .padding(.top, 10)
+            if isTimelineExpanded {
+                StatisticsTimelineBar(selection: $selection, draft: $draft, zoom: $zoom, feedback: $feedback,
+                                      ticks: ticks, oldest: history.oldest, now: now, matched: matched,
+                                      choose: select)
+                    .padding(.top, 10)
+            }
         }
         // Each fires once as its count changes: on arriving at a hack or a
         // tapped choice, at a section edge or the live edge, on zooming.
@@ -120,28 +126,44 @@ struct StatisticsRangeHeader: View {
                 .frame(maxWidth: .infinity)
         } else {
             let text = StatisticsRangeText.readout(shown, now: now, oldest: history.oldest)
-            VStack(spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(verbatim: text.line1)
-                        .font(.headline)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if text.isLive { LiveBadge() }
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                    if matched == nil && isTimelineExpanded {
+                        selection = .preset(.day, now: Date(), oldest: history.oldest)
+                        showsTimeline = false
+                    } else {
+                        showsTimeline.toggle()
+                    }
                 }
-                if let line2 = text.line2 {
-                    Text(verbatim: line2)
-                        .font(.subheadline).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+            } label: {
+                VStack(spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(verbatim: text.line1)
+                            .font(.headline)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if text.isLive { LiveBadge() }
+                        Image(systemName: isTimelineExpanded ? "chevron.up" : "slider.horizontal.3")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    if let line2 = text.line2 {
+                        Text(verbatim: line2)
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .monospacedDigit()
+                .multilineTextAlignment(.center)
+                .contentTransition(.numericText())
+                .animation(reduceMotion || draft != nil ? nil : .default, value: text)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .contentShape(Rectangle())
             }
-            .monospacedDigit()
-            .multilineTextAlignment(.center)
-            .contentTransition(.numericText())
-            // Numbers roll as the live end moves on; not under the finger,
-            // and not with Reduce Motion.
-            .animation(reduceMotion || draft != nil ? nil : .default, value: text)
-            .frame(maxWidth: .infinity)
+            .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: text.spoken))
+            .accessibilityAddTraits(.isButton)
         }
     }
 }

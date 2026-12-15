@@ -52,6 +52,45 @@ struct DroneFooterProbeTests {
 
     static let yellow = CGColor(red: 0.98, green: 0.85, blue: 0.40, alpha: 1)
 
+    @Test("The label still shows with the drone's yellow marker beside it, which makes it no candidate")
+    func labelBesideMarker() throws {
+        let frame = try Self.drone()
+        let rect = DroneFooterProbe.textRect(width: frame.width, height: frame.height)
+        #expect(DroneFooterProbe.showsLabel(try ImageDecoder.decodeColor(frame, in: rect)))
+        // Two yellow chevrons at 70 to 78% of the width in the label's rows,
+        // as the drone recording shows below MOVE after the hack.
+        let canvas = try #require(CGContext(data: nil, width: frame.width, height: frame.height, bitsPerComponent: 8,
+                                            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.draw(frame, in: CGRect(x: 0, y: 0, width: frame.width, height: frame.height))
+        canvas.setStrokeColor(Self.yellow)
+        canvas.setLineWidth(4)
+        let width = Double(frame.width), top = Double(frame.height) * (1 - 0.950)
+        for x in [0.70, 0.75] {
+            canvas.move(to: CGPoint(x: width * x, y: top))
+            canvas.addLine(to: CGPoint(x: width * (x + 0.015), y: top - 30))
+            canvas.addLine(to: CGPoint(x: width * (x + 0.03), y: top))
+        }
+        canvas.strokePath()
+        let marked = try #require(canvas.makeImage())
+        #expect(try Self.candidate(marked) == nil, "off-centre yellow: the probe's candidate refuses it")
+        #expect(DroneFooterProbe.showsLabel(try ImageDecoder.decodeColor(marked, in: rect)))
+        // No label: the marker alone, or a solid bar, is not one.
+        let markerOnly = try Self.strip { canvas, label in
+            canvas.setFillColor(Self.yellow)
+            canvas.fill(CGRect(x: label.width * 0.70, y: label.minY, width: label.width * 0.08, height: label.height))
+        }
+        let bar = try Self.strip { canvas, label in
+            canvas.setFillColor(Self.yellow)
+            canvas.fill(CGRect(x: label.width * 0.3, y: label.minY, width: label.width * 0.4, height: label.height))
+        }
+        let plain = try Self.strip { _, _ in }
+        for image in [markerOnly, bar, plain] {
+            let pixels = try ImageDecoder.decodeColor(image, in: DroneFooterProbe.textRect(width: image.width, height: image.height))
+            #expect(!DroneFooterProbe.showsLabel(pixels))
+        }
+    }
+
     @Test("The real drone frame is a candidate, and its read is the label's small crop")
     func realDroneFrame() throws {
         let frame = try Self.drone()
@@ -189,8 +228,13 @@ struct DroneFooterProbeTests {
 @Suite("Drone footer reads", .serialized, .timeLimit(.minutes(2)))
 struct DroneFooterReadTests {
     /// The real frame's label replaced by `text` in the same yellow, size and
-    /// place, on the tab's own colour.
-    static func footer(_ text: String) throws -> CGImage {
+    /// place, on the tab's own colour, drawn in `fontName`. The font is named
+    /// so the label is the same on every Mac: left to the system, Chinese,
+    /// Japanese and Korean text falls back to whichever font that Mac prefers
+    /// that day. Once the fallback was a semibold face whose
+    /// Traditional Chinese label fills 64% of its box, over the probe's 60%
+    /// limit for a label, where days earlier the same test passed.
+    static func footer(_ text: String, fontName: String = "Helvetica-Bold") throws -> CGImage {
         let frame = try DroneFooterProbeTests.drone()
         let width = Double(frame.width), height = Double(frame.height)
         let canvas = try #require(CGContext(data: nil, width: frame.width, height: frame.height, bitsPerComponent: 8,
@@ -201,7 +245,9 @@ struct DroneFooterReadTests {
         // columns 201-402 of 603.
         canvas.setFillColor(CGColor(red: 0.16, green: 0.07, blue: 0.22, alpha: 1))
         canvas.fill(CGRect(x: 185, y: height - 1280, width: 233, height: 30))
-        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 22, nil)
+        let font = CTFontCreateWithName(fontName as CFString, 22, nil)
+        // A missing font would be replaced silently and bring the fallback back.
+        #expect(CTFontCopyPostScriptName(font) as String == fontName, "the font \(fontName) is not on this Mac")
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): DroneFooterProbeTests.yellow]))
@@ -229,11 +275,16 @@ struct DroneFooterReadTests {
         #expect(try CommandNoticeReader.read(frame, languages: memory).notice == .drone)
     }
 
+    /// Regular weights for the languages the system would otherwise choose a
+    /// font for. The game's own label weight in these languages has not been
+    /// measured: no recording of their drone view exists yet.
     @Test("Each language's footer is a candidate and reads on the small crop", arguments: [
-        (GameLanguage.english, "DRONE FOOTAGE"), (.simplifiedChinese, "遥控机画面"), (.traditionalChinese, "遙控機畫面"),
-        (.japanese, "ドローンの映像"), (.korean, "드론 화면")])
-    func languages(_ sample: (GameLanguage, String)) throws {
-        let frame = try Self.modeFrame(try Self.footer(sample.1))
+        (GameLanguage.english, "DRONE FOOTAGE", "Helvetica-Bold"),
+        (.simplifiedChinese, "遥控机画面", "PingFangSC-Regular"),
+        (.traditionalChinese, "遙控機畫面", "PingFangTC-Regular"),
+        (.japanese, "ドローンの映像", "HiraginoSans-W3"), (.korean, "드론 화면", "AppleSDGothicNeo-Regular")])
+    func languages(_ sample: (GameLanguage, String, String)) throws {
+        let frame = try Self.modeFrame(try Self.footer(sample.1, fontName: sample.2))
         #expect(frame.image.height <= DroneFooterProbe.maximumReadHeight)
         let reading = try CommandNoticeReader(language: sample.0).read(frame)
         #expect(reading.notice == .drone, "\(sample.0.rawValue) \(sample.1)")

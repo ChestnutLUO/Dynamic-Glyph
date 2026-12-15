@@ -101,22 +101,18 @@ public struct ResultScreenReader: Sendable {
         return (0..<count).map { 0.5 + (Double($0) - Double(count - 1) / 2) * spacing }
     }
 
-    public func appearances(in image: CGImage, count: Int) throws -> [ResultSlotAppearance] {
-        guard (1...5).contains(count) else { return [] }
-        let cropRect = CGRect(x: 0, y: Double(image.height) * 0.11,
-                              width: Double(image.width), height: Double(image.height) * 0.06).integral
-        let pixels = try ImageDecoder.decodeColor(image, in: cropRect)
-        let centers = Self.slotCenters(count: count).map { $0 * Double(image.width) }
+    private static func slotAppearance(in pixels: ColorImage, cropMinY: Double, frameWidth: Int, frameHeight: Int,
+                                       centerX: Double) -> ResultSlotAppearance {
         // The hexagons are the same size whatever their count.
-        let halfWidth = 0.088 * Double(image.width)
-        func support(index: Int, magenta: Bool) -> Int {
+        let halfWidth = 0.088 * Double(frameWidth)
+        let radius = max(2, frameWidth / 140)
+        func support(magenta: Bool) -> Int {
             var hits = 0
             for side in [-1.0, 1.0] {
                 for step in 0..<16 {
                     let t = Double(step) / 15
-                    let x = centers[index] + side * halfWidth * (1 - t)
-                    let y = Double(image.height) * (0.127 + 0.027 * t) - cropRect.minY
-                    let radius = max(2, image.width / 140)
+                    let x = centerX + side * halfWidth * (1 - t)
+                    let y = Double(frameHeight) * (0.127 + 0.027 * t) - cropMinY
                     var found = false
                     for dy in -radius...radius {
                         for dx in -radius...radius {
@@ -133,13 +129,52 @@ public struct ResultScreenReader: Sendable {
             }
             return hits
         }
+        let gold = support(magenta: false)
+        let magenta = support(magenta: true)
+        if gold >= 24 && magenta <= 4 { return .gold }
+        if magenta >= 24 && gold <= 4 { return .magenta }
+        return .unreadable
+    }
+
+    public func appearances(in image: CGImage, count: Int) throws -> [ResultSlotAppearance] {
+        guard (1...5).contains(count) else { return [] }
+        let cropRect = CGRect(x: 0, y: Double(image.height) * 0.11,
+                              width: Double(image.width), height: Double(image.height) * 0.06).integral
+        let pixels = try ImageDecoder.decodeColor(image, in: cropRect)
+        let centers = Self.slotCenters(count: count).map { $0 * Double(image.width) }
         return (0..<count).map { index in
-            let gold = support(index: index, magenta: false)
-            let magenta = support(index: index, magenta: true)
-            if gold >= 24 && magenta <= 4 { return .gold }
-            if magenta >= 24 && gold <= 4 { return .magenta }
-            return .unreadable
+            Self.slotAppearance(in: pixels, cropMinY: cropRect.minY, frameWidth: image.width,
+                                frameHeight: image.height, centerX: centers[index])
         }
+    }
+
+    /// Reads only the final slot's hexagon appearance (`index = count - 1`)
+    /// directly from a decoded `FrameTopBand`, avoiding full `CGImage` renders
+    /// when `ResultStageGate` checks whether the final hexagon just lit up.
+    public static func finalAppearance(in topBand: FrameTopBand, count: Int) -> ResultSlotAppearance {
+        guard (1...5).contains(count), topBand.image.width > 0, topBand.frameHeight > 0 else { return .unreadable }
+        let aspect = Double(topBand.frameHeight) / Double(topBand.image.width)
+        guard (2.1...2.25).contains(aspect) else { return .unreadable }
+        let radius = max(2, topBand.image.width / 140)
+        let maxY = Int(Double(topBand.frameHeight) * (0.127 + 0.027)) + radius
+        guard maxY < topBand.image.height else { return .unreadable }
+        let centerX = slotCenters(count: count)[count - 1] * Double(topBand.image.width)
+        return slotAppearance(in: topBand.image, cropMinY: 0, frameWidth: topBand.image.width,
+                              frameHeight: topBand.frameHeight, centerX: centerX)
+    }
+
+    /// Reads only the final slot's hexagon appearance (`index = count - 1`)
+    /// from the narrow 6% hexagon strip of a rendered `CGImage`.
+    public static func finalAppearance(in image: CGImage, count: Int) -> ResultSlotAppearance {
+        guard (1...5).contains(count), image.width > 0, image.height > 0 else { return .unreadable }
+        let aspect = Double(image.height) / Double(image.width)
+        guard (2.1...2.25).contains(aspect) else { return .unreadable }
+        let cropRect = CGRect(x: 0, y: Double(image.height) * 0.11,
+                              width: Double(image.width), height: Double(image.height) * 0.06).integral
+        guard let pixels = try? ImageDecoder.decodeColor(image, in: cropRect) else { return .unreadable }
+        let centerX = slotCenters(count: count)[count - 1] * Double(image.width)
+        return slotAppearance(in: pixels, cropMinY: cropRect.minY, frameWidth: image.width,
+                              frameHeight: image.height, centerX: centerX)
     }
 }
 

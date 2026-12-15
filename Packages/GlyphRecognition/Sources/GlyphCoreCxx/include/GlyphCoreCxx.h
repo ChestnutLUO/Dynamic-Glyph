@@ -11,5 +11,6 @@
 #include "glyph_logic_gear.h"
 #include "glyph_logic_input.h"
 #include "glyph_logic_pace.h"
+#include "glyph_logic_countdown.h"
 
 #endif /* GLYPH_CORE_CXX_UMBRELLA_H */

@@ -15,7 +15,8 @@ struct SetupFlowTests {
         return steps
     }
 
-    private let window: [SetupStep] = [.floatingWindow]
+    /// The floating window's page and the two reminder pages after it.
+    private let window: [SetupStep] = [.floatingWindow, .hackReminder, .longCooldownReminders]
 
     @Test("The account warning always follows the welcome")
     func warningFirst() {
@@ -118,7 +119,7 @@ struct SetupFlowTests {
 
     /// The Glyph list is added in Settings, so setup has no choice of what
     /// to read and no page asking for the list, whatever the phone.
-    @Test("Setup never asks what to read or for a Glyph list: the window page leads to the end")
+    @Test("Setup never asks what to read or for a Glyph list: the window page leads to the reminders and the end")
     func noGlyphPages() {
         #expect(path(flow(.noIsland)) == [.welcome, .accountWarning] + window + [.done])
         #expect(path(flow(.hasIsland, wantsIsland: true))
@@ -127,11 +128,33 @@ struct SetupFlowTests {
             for wants in [false, true] {
                 for enabled in [false, true] {
                     let f = flow(detected, wantsIsland: wants, activitiesEnabled: enabled)
-                    #expect(f.next(after: .floatingWindow) == .done)
-                    #expect(path(f).suffix(2) == [.floatingWindow, .done])
+                    #expect(f.next(after: .floatingWindow) == .hackReminder)
+                    #expect(path(f).suffix(4) == [.floatingWindow, .hackReminder, .longCooldownReminders, .done])
                 }
             }
         }
+    }
+
+    @Test("The hack reminder page, then the long-cooldown page, come last on every path, with or without the Island or Live Activities")
+    func reminderPages() {
+        for detected: DynamicIslandSupport in [.hasIsland, .noIsland, .unknown] {
+            for reported: Bool? in [nil, false, true] {
+                for wants in [false, true] {
+                    for enabled in [false, true] {
+                        var f = flow(detected, reported: reported, wantsIsland: wants, activitiesEnabled: enabled)
+                        for required in [false, true] {
+                            f.floatingWindowRequired = required
+                            let steps = path(f)
+                            #expect(steps.suffix(3) == [.hackReminder, .longCooldownReminders, .done],
+                                    "\(detected) \(String(describing: reported)) \(wants) \(enabled) \(required)")
+                            #expect(steps.filter { $0 == .hackReminder }.count == 1)
+                        }
+                    }
+                }
+            }
+        }
+        #expect(flow(.hasIsland).next(after: .hackReminder) == .longCooldownReminders)
+        #expect(flow(.hasIsland).next(after: .longCooldownReminders) == .done)
     }
 
     @Test("Model identifiers: known Islands, known notches, older phones, and anything newer")

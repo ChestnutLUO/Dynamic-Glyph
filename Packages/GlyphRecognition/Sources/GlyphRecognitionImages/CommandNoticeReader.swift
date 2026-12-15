@@ -83,8 +83,8 @@ public struct CommandNoticeFrame: @unchecked Sendable {
     public let image: CGImage
     public let isMode: Bool
     public let generation: Int
-    /// A drone footer candidate's yellow cells, to know the same footer
-    /// again once a read confirms it. Nil for notices.
+    /// A drone footer candidate's yellow cells, to recognize the same footer
+    /// without another read once one has confirmed it. Nil for notices.
     public var signature: [UInt8]? = nil
 }
 
@@ -172,16 +172,67 @@ public final class CommandNoticeCapture {
     /// The last footer a read confirmed as the drone view's: the same
     /// pixels again are the same footer, with no read. Kept for the capture.
     private var droneSignature: [UInt8]?
+    /// Whether the session command-notice signature cache (`commandNoticeCache`
+    /// cut) is active. Off by default; Swift logic arm only.
+    public var usesSignatureCache: Bool
+    private struct FrameKey: Hashable {
+        let id: Int
+        let sourceTime: Double
+    }
+    private struct QueuedNoticeSignature {
+        let signature: [UInt8]
+        let widthFraction: Double
+    }
+    /// Signatures of queued non-mode notice frames kept privately here (never
+    /// placed on `CommandNoticeFrame`), populated only while
+    /// `usesSignatureCache` is true and drained on accept, expiry, overflow,
+    /// cancel and queue invalidation.
+    private var queuedNoticeSignatures: [FrameKey: QueuedNoticeSignature] = [:]
+    /// For tests: current number of privately stashed notice signatures.
+    var queuedSignatureCount: Int { queuedNoticeSignatures.count }
+    /// Confirmed command notice boxes learned from two agreeing Vision reads:
+    /// subsequent identical notice boxes resolve via two matching frames
+    /// without Vision OCR.
+    private struct PendingNotice {
+        let signature: [UInt8]
+        let widthFraction: Double
+        let reading: CommandNoticeReading
+        let firstSourceTime: Double
+    }
+    private struct CachedNotice {
+        let signature: [UInt8]
+        let widthFraction: Double
+        let reading: CommandNoticeReading
+    }
+    /// First frame of a two-frame cache hit, held until a second distinct frame
+    /// confirms the same cached notice; if the box vanishes first, the saved
+    /// crop is queued for Vision so a one-frame notice is never lost.
+    private struct PendingCacheHit {
+        let id: Int
+        let sourceTime: Double
+        let reading: CommandNoticeReading
+        let crop: CGImage
+        let signature: [UInt8]
+        let widthFraction: Double
+    }
+    private var pendingNotices: [PendingNotice] = []
+    private var cachedNotices: [CachedNotice] = []
+    private var pendingCacheHit: PendingCacheHit?
     /// Footer candidates, those queued for a read, and those recognized as
     /// the confirmed footer without one.
     public private(set) var modeCandidates = 0
     public private(set) var modeReads = 0
     public private(set) var modeReuses = 0
+    /// Command notice detections confirmed by two frames matching the session
+    /// signature cache without invoking Vision OCR.
+    public private(set) var noticeReuses = 0
     private var windowOpened = false
     private var windowStartedAt: Double?
     private var generation = 0
     private var minimumGeneration = 0
-    public init() {}
+    public init(usesSignatureCache: Bool = false) {
+        self.usesSignatureCache = usesSignatureCache
+    }
 
     /// The last observed band showed a notice box: a command is being entered.
     public var showsNotice: Bool { box != nil }
@@ -206,7 +257,40 @@ public final class CommandNoticeCapture {
             zip(old.signature, current.signature).filter { $0 != $1 }.count
         } ?? Int.max
         if box == nil || difference > 35 || abs((box?.rect.width ?? 0) - current.rect.width) > 3 {
+            flushPendingCacheHit()
             noticeID = observer.beginNotice(at: time); samples = 0; box = current
+        }
+        // Zero-Vision session notice cache (`commandNoticeCache` cut): requires
+        // two distinct frames to independently match a two-read-confirmed
+        // 4-quadrant template before accepting without Vision. When the switch
+        // is off, nothing is computed or stashed.
+        let widthFraction = usesSignatureCache ? Double(current.rect.width) / Double(max(1, pixels.width)) : 0
+        if usesSignatureCache, samples < 2, let id = noticeID,
+           let cached = matchCachedNotice(current.signature, widthFraction: widthFraction) {
+            if samples == 0 {
+                guard let crop = band.cropping(to: current.rect) else { return }
+                pendingCacheHit = PendingCacheHit(id: id, sourceTime: time, reading: cached, crop: crop,
+                                                  signature: current.signature, widthFraction: widthFraction)
+                samples = 1; lastSampleTime = time
+                return
+            }
+            if let first = pendingCacheHit, first.id == id, first.reading.notice == cached.notice,
+               time - lastSampleTime >= 0.045 {
+                pendingCacheHit = nil
+                samples = 2; lastSampleTime = time
+                noticeReuses += 1
+                noticeReadAt = max(noticeReadAt ?? time, time)
+                observer.accept(cached, id: id, at: first.sourceTime)
+                observer.accept(cached, id: id, at: time)
+                return
+            }
+            // Wait for the settled second frame without queuing Vision yet.
+            if let first = pendingCacheHit, first.id == id, first.reading.notice == cached.notice {
+                return
+            }
+            flushPendingCacheHit()
+        } else if pendingCacheHit != nil {
+            flushPendingCacheHit()
         }
         // The second sample waits for a settled frame: at 60 Hz the next frame
         // may still be mid-change, at 20 Hz it is the next sample anyway.
@@ -214,8 +298,16 @@ public final class CommandNoticeCapture {
               let id = noticeID, let crop = band.cropping(to: current.rect) else { return }
         samples += 1; lastSampleTime = time
         // A queue dropped before OCR still has an unresolved observer event.
-        if queue.count >= 16 { queue.removeFirst() }
+        if queue.count >= 16 {
+            let evicted = queue.removeFirst()
+            if !evicted.isMode {
+                queuedNoticeSignatures.removeValue(forKey: FrameKey(id: evicted.id, sourceTime: evicted.sourceTime))
+            }
+        }
         queue.append(CommandNoticeFrame(id: id, sourceTime: time, image: crop, isMode: false, generation: generation))
+        if usesSignatureCache {
+            stashNoticeSignature(id: id, sourceTime: time, signature: current.signature, widthFraction: widthFraction)
+        }
     }
 
     /// `observe(band:)` for a band with no grey level above 45, known from
@@ -241,10 +333,40 @@ public final class CommandNoticeCapture {
     }
 
     private func noBox(at time: Double, obscured: Bool) {
+        flushPendingCacheHit()
         box = nil; noticeID = nil; samples = 0
         if obscured {
             if !missing { observer.loseCoverage(at: time); missing = true }
         } else { missing = false }
+    }
+
+    /// If a one-frame notice hit the cache but ended before a second frame
+    /// confirmed it, queue its saved crop for Vision so it is never lost.
+    private func flushPendingCacheHit() {
+        guard let pending = pendingCacheHit else { return }
+        pendingCacheHit = nil
+        if queue.count >= 16 {
+            let evicted = queue.removeFirst()
+            if !evicted.isMode {
+                queuedNoticeSignatures.removeValue(forKey: FrameKey(id: evicted.id, sourceTime: evicted.sourceTime))
+            }
+        }
+        queue.append(CommandNoticeFrame(id: pending.id, sourceTime: pending.sourceTime, image: pending.crop,
+                                        isMode: false, generation: generation))
+        if usesSignatureCache {
+            stashNoticeSignature(id: pending.id, sourceTime: pending.sourceTime,
+                                 signature: pending.signature, widthFraction: pending.widthFraction)
+        }
+    }
+
+    private func stashNoticeSignature(id: Int, sourceTime: Double, signature: [UInt8], widthFraction: Double) {
+        queuedNoticeSignatures[FrameKey(id: id, sourceTime: sourceTime)] =
+            QueuedNoticeSignature(signature: signature, widthFraction: widthFraction)
+        // Defensive cap in case a caller takes a frame and never calls accept.
+        if queuedNoticeSignatures.count > 32 {
+            let live = Set(queue.lazy.filter { !$0.isMode }.map { FrameKey(id: $0.id, sourceTime: $0.sourceTime) })
+            queuedNoticeSignatures = queuedNoticeSignatures.filter { live.contains($0.key) }
+        }
     }
 
     /// `observeMode`'s first guard, which changes nothing: no command window
@@ -296,7 +418,12 @@ public final class CommandNoticeCapture {
 
     public func take(at time: Double) -> CommandNoticeFrame? {
         // An expired crop leaves its notice unread, so the result is uncertain.
-        dropped += queue.filter { !$0.isMode && (time < $0.sourceTime || time - $0.sourceTime > 1) }.map(\.id)
+        for frame in queue where time < frame.sourceTime || time - frame.sourceTime > 1 {
+            if !frame.isMode {
+                dropped.append(frame.id)
+                queuedNoticeSignatures.removeValue(forKey: FrameKey(id: frame.id, sourceTime: frame.sourceTime))
+            }
+        }
         queue.removeAll { time < $0.sourceTime || time - $0.sourceTime > 1 }
         return queue.isEmpty ? nil : queue.removeFirst()
     }
@@ -311,6 +438,7 @@ public final class CommandNoticeCapture {
     /// the window goes on, but a notice may have been missed.
     public func interrupt(at time: Double) {
         guard windowOpened else { return }
+        flushPendingCacheHit()
         observer.loseCoverage(at: time)
         box = nil; noticeID = nil; samples = 0
     }
@@ -320,12 +448,16 @@ public final class CommandNoticeCapture {
         if windowOpened { observer.beginEpoch(at: time) }
         generation += 1
         minimumGeneration = generation
+        pendingCacheHit = nil
+        queuedNoticeSignatures.removeAll()
         queue = []; box = nil; noticeID = nil; samples = 0; dropped = []
         lastFrameTime = -.infinity; lastSampleTime = -.infinity
         lastModeProbe = -.infinity; droneAt = nil
         missing = false; noticeReadAt = nil
     }
     public func accept(_ read: CommandNoticeReading, frame: CommandNoticeFrame) {
+        let stashed = frame.isMode ? nil
+            : queuedNoticeSignatures.removeValue(forKey: FrameKey(id: frame.id, sourceTime: frame.sourceTime))
         guard frame.generation >= minimumGeneration else { return }
         if frame.isMode {
             // A read from before a bind still shows what the footer looks like.
@@ -341,14 +473,131 @@ public final class CommandNoticeCapture {
         if read.notice != nil, frame.generation == generation {
             noticeReadAt = max(noticeReadAt ?? frame.sourceTime, frame.sourceTime)
         }
+        if usesSignatureCache, read.notice != nil, let stashed {
+            let floor = (read.language.flatMap(GameLanguage.init(rawValue:)) ?? .english).confidence.clearNotice
+            if read.confidence >= floor {
+                learnNotice(signature: stashed.signature, widthFraction: stashed.widthFraction, reading: read,
+                            sourceTime: frame.sourceTime)
+            }
+        }
         observer.accept(read, id: frame.id, at: frame.sourceTime)
     }
+
+    /// Compares two 64×16 notice box signatures across the whole box AND
+    /// independently across four horizontal 16×16 quadrants, preventing
+    /// single-character collisions (e.g. "没有钥匙" vs "只有钥匙").
+    public struct NoticeSimilarity: Sendable, Equatable {
+        public let totalDiff: Int
+        public let totalIoU: Double
+        public let maxQuadrantDiff: Int
+        public let minQuadrantIoU: Double
+
+        public var isStrictMatch: Bool {
+            totalDiff <= 16 && totalIoU >= 0.88 && maxQuadrantDiff <= 6 && minQuadrantIoU >= 0.82
+        }
+    }
+
+    public static func noticeSimilarity(_ a: [UInt8], _ b: [UInt8]) -> NoticeSimilarity {
+        guard a.count == 1024, b.count == 1024 else {
+            return NoticeSimilarity(totalDiff: Int.max, totalIoU: 0, maxQuadrantDiff: Int.max, minQuadrantIoU: 0)
+        }
+        var totalDiff = 0, totalInter = 0, totalUni = 0
+        var maxQuadDiff = 0
+        var minQuadIoU = 1.0
+        for q in 0..<4 {
+            let x0 = q * 16
+            var qDiff = 0, qInter = 0, qUni = 0
+            for y in 0..<16 {
+                let row = y * 64 + x0
+                for x in 0..<16 {
+                    let av = a[row + x] != 0, bv = b[row + x] != 0
+                    if av != bv { qDiff += 1 }
+                    if av && bv { qInter += 1 }
+                    if av || bv { qUni += 1 }
+                }
+            }
+            totalDiff += qDiff; totalInter += qInter; totalUni += qUni
+            if qDiff > maxQuadDiff { maxQuadDiff = qDiff }
+            if qUni >= 4 {
+                let qIoU = Double(qInter) / Double(qUni)
+                if qIoU < minQuadIoU { minQuadIoU = qIoU }
+            }
+        }
+        let totalIoU = totalUni > 0 ? Double(totalInter) / Double(totalUni) : 0
+        return NoticeSimilarity(totalDiff: totalDiff, totalIoU: totalIoU,
+                                maxQuadrantDiff: maxQuadDiff, minQuadrantIoU: minQuadIoU)
+    }
+
+    public static func noticesMatch(_ a: [UInt8], widthA: Double, _ b: [UInt8], widthB: Double) -> Bool {
+        guard abs(widthA - widthB) <= 0.015 else { return false }
+        return noticeSimilarity(a, b).isStrictMatch
+    }
+
+    private func matchCachedNotice(_ signature: [UInt8], widthFraction: Double) -> CommandNoticeReading? {
+        var bestDiff = Int.max
+        var matched: CommandNoticeReading?
+        for entry in cachedNotices {
+            guard Self.noticesMatch(entry.signature, widthA: entry.widthFraction,
+                                    signature, widthB: widthFraction) else { continue }
+            let sim = Self.noticeSimilarity(entry.signature, signature)
+            if let existing = matched, existing.notice != entry.reading.notice { return nil }
+            if sim.totalDiff < bestDiff {
+                bestDiff = sim.totalDiff
+                matched = entry.reading
+            }
+        }
+        return matched
+    }
+
+    /// Promotes a notice signature to `cachedNotices` only after two distinct
+    /// frames produce agreeing high-confidence Vision readings.
+    private func learnNotice(signature: [UInt8], widthFraction: Double, reading: CommandNoticeReading,
+                             sourceTime: Double) {
+        // Evict any confirmed entry that closely matches with a different notice.
+        let beforeConfirmed = cachedNotices.count
+        cachedNotices.removeAll { entry in
+            Self.noticesMatch(entry.signature, widthA: entry.widthFraction, signature, widthB: widthFraction)
+                && entry.reading.notice != reading.notice
+        }
+        if cachedNotices.count != beforeConfirmed {
+            pendingNotices.removeAll {
+                Self.noticesMatch($0.signature, widthA: $0.widthFraction, signature, widthB: widthFraction)
+            }
+            return
+        }
+        if cachedNotices.contains(where: {
+            $0.reading.notice == reading.notice && $0.reading.language == reading.language
+                && Self.noticesMatch($0.signature, widthA: $0.widthFraction, signature, widthB: widthFraction)
+        }) {
+            return
+        }
+        if let idx = pendingNotices.firstIndex(where: {
+            Self.noticesMatch($0.signature, widthA: $0.widthFraction, signature, widthB: widthFraction)
+        }) {
+            let candidate = pendingNotices[idx]
+            if candidate.reading.notice != reading.notice || candidate.reading.language != reading.language {
+                pendingNotices.remove(at: idx)
+                return
+            }
+            guard sourceTime != candidate.firstSourceTime else { return }
+            pendingNotices.remove(at: idx)
+            if cachedNotices.count >= 16 { cachedNotices.removeFirst() }
+            cachedNotices.append(CachedNotice(signature: signature, widthFraction: widthFraction, reading: reading))
+            return
+        }
+        if pendingNotices.count >= 16 { pendingNotices.removeFirst() }
+        pendingNotices.append(PendingNotice(signature: signature, widthFraction: widthFraction,
+                                            reading: reading, firstSourceTime: sourceTime))
+    }
     public func bind(hackID: Int) {
+        flushPendingCacheHit()
         observer.bind(hackID: hackID)
         generation += 1; box = nil; noticeID = nil; samples = 0
         windowOpened = false; windowStartedAt = nil; droneAt = nil; noticeReadAt = nil
     }
     public func cancel() {
+        pendingCacheHit = nil
+        queuedNoticeSignatures.removeAll()
         observer.cancel(); queue = []; box = nil; noticeID = nil; samples = 0; dropped = []
         missing = false; windowOpened = false; windowStartedAt = nil; droneAt = nil
         generation += 1; lastFrameTime = -.infinity; lastModeProbe = -.infinity; noticeReadAt = nil
@@ -357,6 +606,16 @@ public final class CommandNoticeCapture {
 }
 
 extension CommandNoticeReader {
+    /// Whether `crop`, the footer label's read crop (`DroneFooterProbe.readCrop`),
+    /// is the drone view's footer: read as the footer probe's crops are, in
+    /// the capture's language, then the others.
+    public static func readsDroneFooter(_ crop: CGImage, sourceTime: Double,
+                                        languages memory: any GameLanguageRemembering,
+                                        logic: Logic = .swift) throws -> Bool {
+        let frame = CommandNoticeFrame(id: 0, sourceTime: sourceTime, image: crop, isMode: true, generation: 0)
+        return try read(frame, languages: memory, logic: logic).notice == .drone
+    }
+
     /// Reads a notice box in the capture's language, trying the others when
     /// the box holds no known phrase. The drone footer is tried the same way.
     public static func read(_ frame: CommandNoticeFrame, languages memory: any GameLanguageRemembering,

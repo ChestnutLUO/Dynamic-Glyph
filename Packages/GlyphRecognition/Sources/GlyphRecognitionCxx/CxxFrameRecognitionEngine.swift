@@ -108,9 +108,6 @@ public final class CxxFrameRecognitionEngine: FrameRecognitionEngine {
     // so a steady capture allocates none of them again.
     private var sessionResult = gc_session_result()
     private var lumaBuffer: [UInt8] = []
-    /// The colour bands of the frame being analysed, converted from NV12
-    /// once however many checks read them.
-    private var colorRows = ColorRowCache()
     /// Handed out as the frame's `FrameTopBand`. Shared with that value
     /// until the caller lets go of it, so it is copied only while kept.
     private var topBandPixels: [UInt8] = []
@@ -238,29 +235,37 @@ public final class CxxFrameRecognitionEngine: FrameRecognitionEngine {
     /// only the rows each reader samples.
     private func analyze(_ frame: Frame, time: Double, request: FrameAnalysisRequest) throws -> FrameAnalysis {
         var analysis = FrameAnalysis()
-        var gearTop: Int32 = 0, gearBottom: Int32 = 0, portalTop: Int32 = 0, portalBottom: Int32 = 0
-        gc_gear_band(frame.height, &gearTop, &gearBottom)
-        gc_portal_band(frame.height, &portalTop, &portalBottom)
-        let gearRows = gearTop..<max(gearTop, gearBottom), portalRows = portalTop..<max(portalTop, portalBottom)
-        if case .nv12 = frame.format {
-            colorRows.begin(width: frame.width, window: Self.hull(request.checksGear ? gearRows : nil,
-                                                                  request.checksPortal ? portalRows : nil))
-        }
-        defer { colorRows.end() }
         if request.checksGear {
             let started = Self.now()
-            let top = gearRows.lowerBound
-            analysis.gearBounds = withColorRows(frame, gearRows) { band in
-                Self.gearBounds(band, frameHeight: frame.height, bandTop: top)
-            } ?? nil
+            switch frame.format {
+            case .nv12(let videoRange):
+                var bounds = gc_panel_bounds()
+                if gc_gear_candidate_nv12(frame.nv12Planes(videoRange: videoRange), &bounds) {
+                    analysis.gearBounds = GearDropPanelBounds(top: bounds.top, bottom: bounds.bottom)
+                }
+            case .bgra:
+                var top: Int32 = 0, bottom: Int32 = 0
+                gc_gear_band(frame.height, &top, &bottom)
+                let rows = top..<max(top, bottom)
+                if !rows.isEmpty {
+                    analysis.gearBounds = Self.gearBounds(frame.bgra(rows: rows), frameHeight: frame.height, bandTop: top)
+                }
+            }
             analysis.timings.gearCheck = Self.now() &- started
         }
         if request.checksPortal {
             let started = Self.now()
-            let top = portalRows.lowerBound
-            analysis.portalFaction = withColorRows(frame, portalRows) { band in
-                Self.faction(gc_portal_faction(band, frame.height, top))
-            } ?? nil
+            switch frame.format {
+            case .nv12(let videoRange):
+                analysis.portalFaction = Self.faction(gc_portal_faction_nv12(frame.nv12Planes(videoRange: videoRange)))
+            case .bgra:
+                var top: Int32 = 0, bottom: Int32 = 0
+                gc_portal_band(frame.height, &top, &bottom)
+                let rows = top..<max(top, bottom)
+                if !rows.isEmpty {
+                    analysis.portalFaction = Self.faction(gc_portal_faction(frame.bgra(rows: rows), frame.height, top))
+                }
+            }
             analysis.timings.portalCheck = Self.now() &- started
         }
         if request.assistsGlyphs {
@@ -281,7 +286,7 @@ public final class CxxFrameRecognitionEngine: FrameRecognitionEngine {
         }
         if request.readsStrip {
             let started = Self.now()
-            readTopBand(frame, into: &analysis)
+            readTopBand(frame, buildsTopBand: request.buildsTopBand, into: &analysis)
             analysis.timings.slotStrip = Self.now() &- started
         }
         return analysis
@@ -291,6 +296,11 @@ public final class CxxFrameRecognitionEngine: FrameRecognitionEngine {
         if let session { gc_session_reset(session) }
         sessionValidatedAt = nil
         sessionCalibration = nil
+    }
+
+    public func topBand(_ planes: FramePlanes) -> FrameTopBand? {
+        guard let frame = try? Frame(planes) else { return nil }
+        return makeTopBand(frame)
     }
 
     // MARK: - Steps
@@ -318,14 +328,42 @@ public final class CxxFrameRecognitionEngine: FrameRecognitionEngine {
         gc_slot_strip_read(band, frameHeight, &coreLayout, &reading)
         analysis.slots = Self.slots(reading)
         analysis.slotCover = Self.cover(reading, layout: layout)
-        analysis.hasInputTimerBar = gc_timer_bar(band, frameHeight, &coreLayout)
+        analysis.hasInputTimerBar = reading.status == GC_SLOT_OK
+            ? reading.hasInputTimerBar : gc_timer_bar(band, frameHeight, &coreLayout)
+    }
+
+    private func readStripNV12(_ planes: gc_frame_planes, into analysis: inout FrameAnalysis) {
+        var reading = gc_slot_reading()
+        gc_slot_strip_read_nv12(planes, &coreLayout, &reading)
+        analysis.slots = Self.slots(reading)
+        analysis.slotCover = Self.cover(reading, layout: layout)
+        analysis.hasInputTimerBar = reading.status == GC_SLOT_OK
+            ? reading.hasInputTimerBar : gc_timer_bar_nv12(planes, &coreLayout)
+    }
+
+    /// Reads the slot strip and timer bar directly from the capture's planes
+    /// (native NV12 or in-place BGRA) with zero RGB conversion, and builds
+    /// `analysis.topBand` only when `buildsTopBand` is requested.
+    private func readTopBand(_ frame: Frame, buildsTopBand: Bool, into analysis: inout FrameAnalysis) {
+        let rows = min(Int(frame.height), Int((layout.topBandBottom * Double(frame.height)).rounded(.up)))
+        guard rows > 0 else { return }
+        switch frame.format {
+        case .nv12(let videoRange):
+            readStripNV12(frame.nv12Planes(videoRange: videoRange), into: &analysis)
+        case .bgra:
+            readStrip(frame.bgra(rows: 0..<Int32(rows)), frameHeight: frame.height, into: &analysis)
+        }
+        if buildsTopBand {
+            analysis.topBand = makeTopBand(frame)
+        }
     }
 
     /// The top band from the planes, as `ImageDecoder.topBand` cuts it from
     /// an image: the first rows down to `layout.topBandBottom`, rounded up.
-    private func readTopBand(_ frame: Frame, into analysis: inout FrameAnalysis) {
+    /// Reuses `topBandPixels` when uniquely referenced.
+    private func makeTopBand(_ frame: Frame) -> FrameTopBand? {
         let rows = min(Int(frame.height), Int((layout.topBandBottom * Double(frame.height)).rounded(.up)))
-        guard rows > 0 else { return }
+        guard rows > 0 else { return nil }
         let width = Int(frame.width)
         let count = width * rows * 3
         // Taken out of the member so the buffer is uniquely referenced again
@@ -342,38 +380,10 @@ public final class CxxFrameRecognitionEngine: FrameRecognitionEngine {
                 Self.packRGB(fromBGRA: frame, rows: rows, into: out)
             }
         }
-        switch frame.format {
-        case .nv12:
-            pixels.withUnsafeBufferPointer { buffer in
-                readStrip(Self.rgb(buffer.baseAddress, width: frame.width, rows: Int32(rows)), frameHeight: frame.height,
-                          into: &analysis)
-            }
-        case .bgra:
-            readStrip(frame.bgra(rows: 0..<Int32(rows)), frameHeight: frame.height, into: &analysis)
-        }
-        if let image = try? ColorImage(width: width, height: rows, pixels: pixels) {
-            analysis.topBand = FrameTopBand(image: image, frameHeight: Int(frame.height))
-        }
+        let band = (try? ColorImage(width: width, height: rows, pixels: pixels))
+            .map { FrameTopBand(image: $0, frameHeight: Int(frame.height)) }
         topBandPixels = pixels
-    }
-
-    /// Frame rows `rows` as a colour image: the BGRA buffer in place, or an
-    /// NV12 conversion of those rows, shared with the frame's other checks
-    /// through `colorRows`. Nil for no rows, as the Swift readers get no
-    /// band to read then.
-    private func withColorRows<R>(_ frame: Frame, _ rows: Range<Int32>, _ body: (gc_color_image) -> R) -> R? {
-        guard !rows.isEmpty else { return nil }
-        switch frame.format {
-        case .bgra:
-            return body(frame.bgra(rows: rows))
-        case .nv12(let videoRange):
-            return colorRows.withRows(rows, width: frame.width, convert: { run, out in
-                gc_rgb_from_nv12(frame.base, frame.bytesPerRow, frame.chroma, frame.chromaBytesPerRow, frame.width,
-                                 frame.height, run.lowerBound, Int32(run.count), videoRange, out)
-            }, { pixels in
-                body(Self.rgb(pixels, width: frame.width, rows: Int32(rows.count)))
-            })
-        }
+        return band
     }
 
     /// Packed full-range luma for a video-range plane or a BGRA buffer, in
@@ -462,6 +472,13 @@ public final class CxxFrameRecognitionEngine: FrameRecognitionEngine {
                            height: Int32(rows.count), bytesPerRow: bytesPerRow, bytesPerPixel: 4,
                            redOffset: 2, greenOffset: 1, blueOffset: 0)
         }
+
+        /// Native NV12 planes descriptor for zero-conversion detectors.
+        func nv12Planes(videoRange: Bool) -> gc_frame_planes {
+            gc_frame_planes(base: base, bytesPerRow: bytesPerRow, chroma: chroma,
+                            chromaBytesPerRow: chromaBytesPerRow, width: width, height: height,
+                            bgra: false, videoRange: videoRange)
+        }
     }
 
     private static func packRGB(fromBGRA frame: Frame, rows: Int, into out: UnsafeMutableBufferPointer<UInt8>) {
@@ -487,18 +504,6 @@ public final class CxxFrameRecognitionEngine: FrameRecognitionEngine {
     private static func decodedBand(_ image: CGImage, rows: Range<Int32>) -> ColorImage? {
         try? ImageDecoder.decodeColor(image, in: CGRect(x: 0, y: Int(rows.lowerBound), width: image.width,
                                                         height: rows.count))
-    }
-
-    /// The rows from the first to the last of either range; empty for none.
-    private static func hull(_ first: Range<Int32>?, _ second: Range<Int32>?) -> Range<Int32> {
-        switch (first.flatMap { $0.isEmpty ? nil : $0 }, second.flatMap { $0.isEmpty ? nil : $0 }) {
-        case let (first?, second?):
-            return min(first.lowerBound, second.lowerBound)..<max(first.upperBound, second.upperBound)
-        case let (only?, nil), let (nil, only?):
-            return only
-        case (nil, nil):
-            return 0..<0
-        }
     }
 
     private static func rgb(_ data: UnsafePointer<UInt8>?, width: Int32, rows: Int32) -> gc_color_image {

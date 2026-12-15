@@ -55,6 +55,17 @@ private struct AppIntentsDebugView: View {
                     }
                     .accessibilityIdentifier("debug-intents-statistics-\(period.rawValue)")
                 }
+                Button {
+                    run {
+                        guard let file = ExportGearRecordsIntent.run(GearExportSelection(), includesHour: true) else {
+                            return "Export Gear Records: no file (nothing settled to export)"
+                        }
+                        return "Export Gear Records: \(file.filename), \(file.data.count) bytes"
+                    }
+                } label: {
+                    Text(verbatim: "Export Gear Records: all")
+                }
+                .accessibilityIdentifier("debug-intents-export")
             }
             .disabled(isRunning)
             Section {

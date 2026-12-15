@@ -34,6 +34,32 @@ analysis or to share. This is its specification. The code is
 
 Count records with distinct `record_id`, never rows.
 
+## From Shortcuts
+
+The Export Gear Records action returns the same file to a shortcut, without
+opening the app. The app sends it nowhere and keeps no note of what it handed
+over; what the shortcut does with the file is the player's choice.
+
+- **Since**: only records the app received at that moment or later. Empty
+  takes every record.
+- **Maximum records**: at most that many records in a file, hacks and drops
+  together, the oldest first. Empty takes all.
+- **Maximum rows**: at most that many rows after the header. A record's rows
+  are never split between files; a record with more rows than this goes in a
+  file by itself. Empty takes all.
+- **Page**: with a maximum set, the records are cut into files of that size
+  from the oldest on, and this says which one: 1, 2, 3… A shortcut sending a
+  long history asks for each in turn and stops when no file comes back. It
+  needs no count of what the earlier files held. Records join only at the
+  newest end while it runs, so the files neither overlap nor leave a gap.
+- **Include the hour**: as in the export sheet.
+
+Nobody looks at this file before it is used, so a record that can still
+change is left for a later run: a hack still being read, one whose portal
+level is still awaited, and a hack with no gear until it is ten minutes old
+(`GearExportSelection`). With nothing to export the action returns no file
+rather than a header line.
+
 ## Columns
 
 | Column | Type | Values and meaning |
@@ -120,7 +146,10 @@ filled in from the exporting iPhone, which may be another iPhone or build.
 | A hack with `notRead`, `unavailable` or `unsupported` gear | One, panel and item columns blank. |
 
 Not in the file, and counted on the export sheet instead: a hack still being
-read, and a record saved in a format this build can't read.
+read, and a record saved in a format this build can't read. A hack is still
+being read until its result closes and, with the Lazy portal level switch,
+until the portal level read after its gear has come or come to nothing; the
+portal level, faction and alignment columns would be blank before that.
 
 ## Record ids
 

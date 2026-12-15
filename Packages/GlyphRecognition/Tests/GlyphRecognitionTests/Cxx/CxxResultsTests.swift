@@ -696,6 +696,118 @@ struct CxxResultsTests {
         results.finish(at: time, reason: "endOfStream")
     }
 
+    // MARK: - SpeedBonusOutcomeTests, through both arms
+
+    /// What the C++ arm's results log row says.
+    static func contradiction(_ result: HackResult) -> Bool? {
+        result.diagnosticRow["speedBonusContradiction"] as? Bool
+    }
+
+    @Test("Speed Bonus: unread outcomes settle as accepted only under a final bonus above 0% and no rejected read",
+          arguments: [([ResultSlotAppearance.gold, .gold, .gold, .unreadable], 3 as Int?, 55 as Int?),
+                      ([.gold, .unreadable, .gold, .unreadable], 3, 55),
+                      ([.unreadable, .unreadable, .unreadable, .unreadable], 3, 55),
+                      ([.gold, .gold, .gold, .gold], 3, 55),
+                      ([.gold, .gold, .gold, .unreadable], 3, 0),
+                      ([.gold, .gold, .gold, .unreadable], nil, 55),
+                      ([.gold, .gold, .gold, .unreadable], 3, nil),
+                      ([.gold, .magenta, .unreadable, .unreadable], 3, 55),
+                      ([.gold, .magenta, .unreadable, .unreadable], 3, 0)])
+    func speedBonusSettles(_ sample: ([ResultSlotAppearance], Int?, Int?)) {
+        let (appearances, stage, speed) = sample
+        let tracker = TrackerPair(context: context)
+        for i in 0..<5 {
+            tracker.accept(frame(Double(i) * 0.1, stage: stage, speed: speed, appearances: appearances))
+        }
+        tracker.finish(at: 1, reason: "panelLeft")
+        // No stage name and an unread last contour: the bonus never becomes final.
+        let awarded = (speed ?? 0) > 0 && stage != nil
+        let settles = awarded && !appearances.contains(.magenta)
+        let expected = appearances.map { appearance -> GameSlotOutcome in
+            switch appearance {
+            case .gold: return .accepted
+            case .magenta: return .rejected
+            case .unreadable: return settles ? .accepted : .unknown
+            }
+        }
+        let cxx = tracker.cxx.result
+        #expect(cxx.outcomes == expected)
+        #expect(cxx.state == (expected.contains(.unknown) || speed == nil || stage == nil ? .partial : .complete))
+        #expect(Self.contradiction(cxx) == (awarded && appearances.contains(.magenta)))
+    }
+
+    @Test("Speed Bonus: a Glyph read both ways, a late rejection and a reopened bonus undo settling alike")
+    func speedBonusUndone() {
+        let conflicted = TrackerPair(context: context)
+        for i in 0..<3 { conflicted.accept(frame(Double(i) * 0.1, appearances: [.gold, .gold, .gold, .unreadable])) }
+        #expect(conflicted.cxx.result.outcomes == [.accepted, .accepted, .accepted, .accepted])
+        for i in 3..<6 { conflicted.accept(frame(Double(i) * 0.1, appearances: [.magenta, .gold, .gold, .unreadable])) }
+        #expect(conflicted.cxx.result.outcomes == [.unknown, .accepted, .accepted, .unknown])
+        #expect(Self.contradiction(conflicted.cxx.result) == true)
+
+        let late = TrackerPair(context: context)
+        for i in 0..<5 { late.accept(frame(Double(i) * 0.1, appearances: [.gold, .unreadable, .gold, .unreadable])) }
+        #expect(late.cxx.result.outcomes == [.accepted, .accepted, .accepted, .accepted])
+        for i in 5..<8 { late.accept(frame(Double(i) * 0.1, appearances: [.gold, .unreadable, .gold, .magenta])) }
+        #expect(late.cxx.result.outcomes == [.accepted, .unknown, .accepted, .rejected])
+        #expect(Self.contradiction(late.cxx.result) == true)
+
+        let reopened = TrackerPair(context: context)
+        for i in 0..<5 { reopened.accept(frame(Double(i) * 0.1, appearances: [.gold, .unreadable, .gold, .gold])) }
+        #expect(reopened.cxx.result.outcomes[1] == .accepted)
+        reopened.accept(frame(0.5, speed: 60, appearances: [.gold, .unreadable, .gold, .gold]))
+        #expect(reopened.cxx.result.outcomes[1] == .unknown && reopened.cxx.result.state == .partial)
+        reopened.accept(frame(0.6, speed: 60, appearances: [.gold, .unreadable, .gold, .gold]))
+        #expect(reopened.cxx.result.outcomes[1] == .accepted && reopened.cxx.result.finalSpeedBonus == 60)
+    }
+
+    @Test("Speed Bonus: the comparison follows the settled outcomes alike in both arms")
+    func speedBonusComparison() {
+        func reads(speed: Int) -> HackResult {
+            let tracker = TrackerPair(context: context)
+            for i in 0..<5 {
+                tracker.accept(frame(Double(i) * 0.1, speed: speed, appearances: [.gold, .unreadable, .unreadable, .gold]))
+            }
+            return tracker.cxx.result
+        }
+        let zero = reads(speed: 0), awarded = reads(speed: 55)
+        let ledger = ComparisonPair(context: context, results: { [zero, awarded] })
+        ledger.accept([event(.started, slot: 0, id: 1), event(.finished, slot: 0, id: 1),
+                       event(.started, slot: 1, id: 2), event(.finished, slot: 1, id: 2),
+                       event(.started, slot: 2, id: 3), event(.finished, slot: 2, id: 3, verdict: .differs)])
+        #expect(ledger.compare(zero).map(\.status) == [.agreement, .unknownGameOutcome, .unknownGameOutcome, .unknownAssociation])
+        let entries = ledger.compare(awarded)
+        #expect(entries.map(\.status) == [.agreement, .agreement, .disagreement, .unknownAssociation])
+        #expect(CxxHackResultSummary.disagreements(result: awarded, comparison: entries) == [2])
+    }
+
+    @Test("Speed Bonus: a session's closing result carries the settled outcomes and their comparison in both arms")
+    func speedBonusSession() throws {
+        let (results, presentation, start) = inputSession()
+        let context = try #require(results.context)
+        let check = InputCheckResult(sessionID: context.sessionID, hackID: presentation.hackID, slotIndex: 0, attemptID: 7,
+                                     expectedGlyph: GlyphID("alpha"), verdict: .matched, reason: nil,
+                                     sourceTime: start, startTime: nil, liftTime: nil, samples: [])
+        results.accept([InputCheckEvent(kind: .started, time: start, hackID: presentation.hackID, slotIndex: 0,
+                                        attemptID: 7, reason: nil, result: nil, edgeEvidence: []),
+                        InputCheckEvent(kind: .finished, time: start, hackID: presentation.hackID, slotIndex: 0,
+                                        attemptID: 7, reason: nil, result: check, edgeEvidence: [])])
+        for i in 0..<3 {
+            results.accept(ResultFrameEvidence(context: context, sourceTime: start + 0.1 + Double(i) * 0.1,
+                panelPresent: true, stageIndex: 1, hackingBonus: 60, speedBonus: 10, appearances: [.unreadable, .gold]))
+        }
+        var time = start + 0.4
+        for _ in 0..<8 {
+            time += 0.05
+            results.observe(blank(time), presentation: presentation, panelCandidate: false)
+        }
+        let closed = try #require(results.cxx.tracker?.result)
+        #expect(closed.closeReason == "panelLeft" && closed.state == .complete)
+        #expect(closed.outcomes == [.accepted, .accepted])
+        let entries = try #require(results.cxx.comparison).compare(closed)
+        #expect(entries.map(\.status) == [.agreement, .unknownAssociation])
+    }
+
     @Test("Parser: both labels and field positions are required; zero and over 100 are valid")
     func parser() {
         func line(_ text: String, y: Double) -> ResultTextLine {

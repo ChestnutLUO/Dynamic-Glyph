@@ -18,7 +18,9 @@ import GlyphRecognition
 /// because that is the cadence Spike A kept a session alive with, and nothing
 /// yet shows that event-only enqueueing survives backgrounding on this OS.
 /// Pixels are only redrawn when the model actually changed, so a held
-/// presentation costs one draw and then repeats.
+/// presentation costs one draw and then repeats. A next hack countdown adds
+/// one redraw a second while it is drawn, which is while the window can be
+/// seen.
 final class GlyphPiPRenderLoop {
     struct Stats: Sendable {
         var ticks: UInt64 = 0
@@ -33,10 +35,34 @@ final class GlyphPiPRenderLoop {
     /// Called on the main queue for anything worth putting in the event log.
     var onEvent: ((String) -> Void)?
 
+    /// Everything drawn into a cached PiP frame, compared by value so 15 Hz
+    /// keepalive ticks avoid allocating strings or looking up localized copy.
+    private struct RenderKey: Equatable {
+        let captureSessionID: CaptureSessionID
+        let hackID: Int
+        let revision: Int
+        let currentSlotIndex: Int?
+        let inputSlotIndex: Int?
+        let provisionalGlyph: GlyphID?
+        let indicatorsObstructed: Bool
+        let displayStatus: DisplayStatus
+        let state: TrackingState
+        let phaseSource: PhaseSource
+        let acceptance: AcceptanceMode
+        let windowWidth: Double?
+        let inputCheckKey: String
+        let visibleGear: GearDropDisplay?
+        let hackOver: Bool
+        let tint: ReadingModeTint
+        let notice: String?
+        let countdown: WindowCountdown?
+        let countdownStyle: FloatingCountdownStyle
+    }
+
     private let lock = NSLock()
     private var stats = Stats()
     private var pending: GlyphDisplaySnapshot
-    private var drawnKey: String?
+    private var drawnKey: RenderKey?
     private var drawnBuffer: CVPixelBuffer?
 
     private let layer: AVSampleBufferDisplayLayer
@@ -44,6 +70,17 @@ final class GlyphPiPRenderLoop {
     private let table: GlyphTable?
     private var pendingCanvas: PiPCanvasConfiguration
     private var windowWidth: Double?
+    /// The running next hack countdowns, nearest first, and whether anyone
+    /// can see the window: open over the game, or inline in the app.
+    private var countdowns: [PlacedCountdown] = []
+    private var droneOnHourScale = true
+    private var countdownsVisible = false
+    /// When portal countdowns ran out, for the colour style's ready flash.
+    private var endedPortals = EndedPortals()
+    private var countdownStyle: FloatingCountdownStyle = .standard
+    /// A line in place of the waiting line between hacks, such as a long
+    /// cooldown's "Alarm set for 14:32".
+    private var notice: String?
     /// The Diagnostics debug fill, read once a tick; nil draws as always.
     private let readingMode: ReadingModeSignal?
     private let queue = DispatchQueue(label: "spikeB.pip.render", qos: .userInitiated,
@@ -72,6 +109,33 @@ final class GlyphPiPRenderLoop {
         lock.unlock()
     }
 
+    func updateCountdowns(_ countdowns: [PlacedCountdown], droneOnHourScale: Bool) {
+        let now = Date()
+        lock.lock()
+        endedPortals.update(from: self.countdowns, to: countdowns, at: now)
+        self.countdowns = countdowns
+        self.droneOnHourScale = droneOnHourScale
+        lock.unlock()
+    }
+
+    func updateCountdownStyle(_ style: FloatingCountdownStyle) {
+        lock.lock()
+        countdownStyle = style
+        lock.unlock()
+    }
+
+    func updateNotice(_ notice: String?) {
+        lock.lock()
+        self.notice = notice
+        lock.unlock()
+    }
+
+    func setCountdownsVisible(_ visible: Bool) {
+        lock.lock()
+        countdownsVisible = visible
+        lock.unlock()
+    }
+
     /// The floating window's width in points, as iOS reports it.
     func updateWindowWidth(_ width: Double) {
         lock.lock()
@@ -89,7 +153,7 @@ final class GlyphPiPRenderLoop {
         // A DispatchSourceTimer rather than CADisplayLink: the latter stops in
         // the background, which is when this display matters most.
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: 1.0 / 15.0, leeway: .milliseconds(4))
+        timer.schedule(deadline: .now(), repeating: 1.0 / 15.0, leeway: .milliseconds(12))
         timer.setEventHandler { [weak self] in self?.tick() }
         timer.resume()
         self.timer = timer
@@ -119,6 +183,13 @@ final class GlyphPiPRenderLoop {
         let snapshot = pending
         let canvas = pendingCanvas
         let windowWidth = windowWidth
+        let date = Date()
+        endedPortals.forget(at: date)
+        let countdowns = countdownsVisible ? countdowns : []
+        let ended = countdownsVisible ? endedPortals.ends : []
+        let style = countdownStyle
+        let droneOnHourScale = droneOnHourScale
+        let notice = notice
         var previousKey = drawnKey
         var buffer = drawnBuffer
         lock.unlock()
@@ -143,19 +214,35 @@ final class GlyphPiPRenderLoop {
         // Everything the frame actually shows has to be in this key. Keying on
         // `revision` alone left the highlight and the visible shape stale for
         // the whole of the input phase, because the indicator advancing is a
-        // reading rather than a tracking decision. The status line carries
-        // freshness, so a model that has not changed still redraws once a
-        // second as it goes stale.
-        var key = "\(snapshot.captureSessionID).\(snapshot.hackID).\(snapshot.revision)."
-            + "\(snapshot.currentSlotIndex ?? -1).\(snapshot.inputSlotIndex ?? -1)."
-            + "\(snapshot.provisionalGlyph?.name ?? "-").\(snapshot.indicatorsObstructed)."
-            + "\(Int(snapshot.age(atUptime: now)))." + snapshot.statusLine(atUptime: now)
-            + ".\(windowWidth ?? 0)." + snapshot.inputCheckRenderKey(atUptime: now)
-            + ".gear:" + (snapshot.visibleGear(atUptime: now)?.renderKey ?? "-")
-        key += ".tint:\(tint.rawValue)"
+        // reading rather than a tracking decision. Key on `displayStatus`
+        // (plus `state`, `phaseSource`, `acceptance`, and `visibleGear`, which
+        // together determine `statusLine(atUptime:)`) rather than calling
+        // `statusLine` or formatting strings on every 15 Hz tick.
+        let countdown = WindowCountdown(countdowns, endedPortals: ended, droneOnHourScale: droneOnHourScale, at: date)
+        let key = RenderKey(
+            captureSessionID: snapshot.captureSessionID,
+            hackID: snapshot.hackID,
+            revision: snapshot.revision,
+            currentSlotIndex: snapshot.currentSlotIndex,
+            inputSlotIndex: snapshot.inputSlotIndex,
+            provisionalGlyph: snapshot.provisionalGlyph,
+            indicatorsObstructed: snapshot.indicatorsObstructed,
+            displayStatus: snapshot.displayStatus(atUptime: now),
+            state: snapshot.state,
+            phaseSource: snapshot.phaseSource,
+            acceptance: snapshot.acceptance,
+            windowWidth: windowWidth,
+            inputCheckKey: snapshot.inputChecks.isEmpty ? "" : snapshot.inputCheckRenderKey(atUptime: now),
+            visibleGear: snapshot.visibleGear(atUptime: now),
+            hackOver: snapshot.hackOver,
+            tint: tint,
+            notice: notice,
+            countdown: countdown,
+            countdownStyle: style)
         if key != previousKey || buffer == nil {
             let drawStarted = meter.now()
-            let made = factory.makePixelBuffer(snapshot, atUptime: now, windowWidth: windowWidth, tint: tint)
+            let made = factory.makePixelBuffer(snapshot, atUptime: now, windowWidth: windowWidth, tint: tint,
+                                               countdown: countdown, style: style, notice: notice)
             meter.finish(.pipDraw, since: drawStarted)
             guard let drawn = made else {
                 lock.lock(); stats.poolExhausted &+= 1; stats.ticks &+= 1; lock.unlock()

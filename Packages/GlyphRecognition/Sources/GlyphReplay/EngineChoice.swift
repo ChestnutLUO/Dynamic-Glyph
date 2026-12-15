@@ -65,6 +65,25 @@ enum ReplayCut: String, CaseIterable, Sendable {
     /// the same flags as on the device; the cut is measured through the
     /// app's tests, its replay driver and the benchmark.
     case headerCoverSkip
+    /// A portal screen is never read on view: pictures of what the reader
+    /// reads are kept (`PortalPictureKeeper`) and read for a hack that
+    /// starts, when the lane has nothing else to do, in the live gear mode.
+    /// Reports `lazyPortal`: pictures kept, reads, each hack's claim, and two
+    /// shadow paces around each hack's start, with and without the portal
+    /// screen as activity.
+    case lazyPortalLevel
+    /// Zero-Vision header presence gate and two-read self-calibrating template
+    /// cache with periodic Vision spot-checks (`HeaderVisualSignature`,
+    /// `HeaderTemplateCache`).
+    case headerVisualCache
+    /// Zero-Vision command notice four-quadrant signature cache with two-read
+    /// learning and two-frame hit confirmation (`CommandNoticeCapture`). Swift
+    /// logic arm only; ignored under C++ logic.
+    case commandNoticeCache
+    /// Stage-gated result panel reader (`ResultStageGate`): skips redundant
+    /// Vision OCR on blank pre-reveal frames, intermediate hexagon reveals,
+    /// and settled complete panels.
+    case resultStageGate
 
     /// Cuts that only the C++ engine carries.
     var needsCpp: Bool { self == .directPlanes || self == .huntBand || self == .huntHalf }

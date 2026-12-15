@@ -722,7 +722,7 @@ enum BenchmarkReport {
             // work held back, counted without rates.
             lines += PowerReport.modeLines(s.modes)
             lines.append(PowerReport.row("text read", "n"))
-            for metric in PowerMetric.textReads where s.total(metric).count > 0 {
+            for metric in PowerMetric.textReads + PowerMetric.countdownReads where s.total(metric).count > 0 {
                 lines.append(PowerReport.row(metric.label, "\(s.total(metric).count)"))
             }
             lines += PowerReport.workLines(s, perMinute: nil)
@@ -761,7 +761,8 @@ enum BenchmarkReport {
             run.covered >= 1 ? Double(s.total(metric).count) * 60 / run.covered : nil
         }
         lines.append(PowerReport.row("text read", "n", "/min", "avg ms", "max ms"))
-        for metric in PowerMetric.textReads {
+        for metric in PowerMetric.textReads + PowerMetric.countdownReads
+            where !PowerMetric.countdownReads.contains(metric) || s.total(metric).count > 0 {
             let total = s.total(metric)
             lines.append(PowerReport.row(metric.label, "\(total.count)", PowerReport.rate(perMovieMinute(metric)),
                                          PowerReport.milliseconds(total.averageMilliseconds),

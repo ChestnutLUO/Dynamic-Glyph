@@ -2,7 +2,12 @@ import GlyphRecognition
 
 /// One page of first-run setup.
 enum SetupStep: Equatable {
-    case welcome, accountWarning, dynamicIsland, liveActivities, floatingWindow, done
+    case welcome, accountWarning, dynamicIsland, liveActivities, floatingWindow
+    /// The next hack reminder, the short hack cooldown's.
+    case hackReminder
+    /// Long-cooldown reminders, Off unless the player turns them on here.
+    case longCooldownReminders
+    case done
 }
 
 /// Which setup page follows which, from what is known about the phone and
@@ -66,7 +71,12 @@ struct SetupFlow: Equatable {
             return usesIsland && !activitiesEnabled ? .liveActivities : .floatingWindow
         case .liveActivities:
             return .floatingWindow
-        case .floatingWindow, .done:
+        // The reminders come last on every path, Island or not.
+        case .floatingWindow:
+            return .hackReminder
+        case .hackReminder:
+            return .longCooldownReminders
+        case .longCooldownReminders, .done:
             return .done
         }
     }

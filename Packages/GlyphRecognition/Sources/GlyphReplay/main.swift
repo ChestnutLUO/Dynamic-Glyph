@@ -67,6 +67,9 @@ struct ReplayOptions {
     /// "102" replays the earlier lane without them, for comparison.
     var gearLane = "103"
     var cancelLatency = 0.05
+    /// Adds `countdownTrace` to the report: every frame with a banner and
+    /// every countdown read, for checking the countdown readings (tool only).
+    var countdownTrace = false
 }
 
 func parseArguments() throws -> ReplayOptions {
@@ -125,6 +128,8 @@ func parseArguments() throws -> ReplayOptions {
         case "--ocr-latency":
             guard !arguments.isEmpty, let latency = Double(arguments.removeFirst()), latency >= 0, latency.isFinite else { throw ReplayError.usage("invalid OCR latency") }
             options.ocrLatency = latency
+        case "--countdown-trace":
+            options.countdownTrace = true
         case "--expect-bonuses":
             guard !arguments.isEmpty else { throw ReplayError.usage("--expect-bonuses needs hacking,speed") }
             options.expectedBonuses = arguments.removeFirst().split(separator: ",").compactMap { Int($0) }
@@ -175,6 +180,9 @@ func parseArguments() throws -> ReplayOptions {
         throw ReplayError.usage("--extra-title-seconds and --title-seconds need --title-pass-cost flat (the default)")
     }
     try ReplayCut.validate(options.cuts, engine: options.engine)
+    if options.cuts.contains(.lazyPortalLevel), options.gearMode != "live" {
+        throw ReplayError.usage("--cut lazyPortalLevel needs --gear live: it reads through the lane")
+    }
     return options
 }
 
@@ -252,7 +260,11 @@ guard let glyphsURL = options.glyphs, !options.frames.isEmpty else {
     languages. headerWindowMask, as headerStillSkip, has no effect here: it
     refines the still skip the replay's header lane does not make.
     headerCoverSkip has no effect either: the replay's header lane never
-    looks for the app's window over the header.
+    looks for the app's window over the header. lazyPortalLevel, with --gear
+    live, reads no portal screen on view: it keeps pictures of what the
+    reader reads and reads them for a hack that starts, when the lane has
+    nothing else to do, and reports portalHeld and lazyPortal (pictures
+    kept, reads, each hack's claim, and two shadow paces around its start).
     --logic picks the arm that runs the tracker, sessions, schedules and
     parsers (default swift).
 
@@ -277,10 +289,13 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
                                    language: options.gameLanguage)
     let predictor = logic.predictor
     let languages = logic.languageMemory
+    let usesHeaderVisualCache = options.cuts.contains(.headerVisualCache)
+    let headerTemplateCache = usesHeaderVisualCache ? HeaderTemplateCache() : nil
     // The header follows the language found on other screens.
     var headerRecognizer: HeaderTextRecognizer {
         let language = languages.current
-        return HeaderTextRecognizer(layout: layout, language: language, matcher: logic.headerPhraseMatcher(language))
+        return HeaderTextRecognizer(layout: layout, language: language, matcher: logic.headerPhraseMatcher(language),
+                                    templateCache: headerTemplateCache, skipsAbsentHeaders: usesHeaderVisualCache)
     }
     let sourceTimes = try options.timestamps.map {
         try JSONDecoder().decode([Double].self, from: Data(contentsOf: $0))
@@ -313,6 +328,11 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
     }
     var resultSession = logic.resultSession
     let commands = logic.commandNoticeCapture
+    // `commandNoticeCache` applies only on the Swift logic arm; under C++
+    // logic `commands` is `CxxCommandNoticeCapture` and ignores the cut.
+    if options.logic == .swift, let capture = commands as? CommandNoticeCapture {
+        capture.usesSignatureCache = options.cuts.contains(.commandNoticeCache)
+    }
     var commandScreen = logic.commandScreen
     var pendingCommand: (CommandNoticeFrame, CommandNoticeReading)?
     var commandReadings: [[String: Any]] = []
@@ -455,6 +475,8 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
         }
     }
     let resultSettle = options.cuts.contains(.resultSettle)
+    let resultStageGateEnabled = options.cuts.contains(.resultStageGate)
+    let resultStageGate = ResultStageGate()
     var resultLimiter = ResultSettleLimiter()
     /// Result reads `resultSettle` answered with a complete result's reading.
     var resultHeld = 0
@@ -502,9 +524,160 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
     var portalScreens: [Int: PortalScreenEvidence] = [:]
     var glyphCounts: [Int: Int] = [:]
     var portalReadings: [PortalScreenEvidence] = []
+    // `lazyPortalLevel`: no portal screen is read on view. Pictures of what
+    // the reader reads are kept and read for a hack that starts, when the
+    // lane has nothing else to do, as `LiveGlyphOutput` does.
+    let lazyPortal = options.cuts.contains(.lazyPortalLevel)
+    var portalKeeper = PortalPictureKeeper<PortalScreenPicture>()
+    /// The lane's portal read in flight is this kept picture's.
+    var pendingKeptRead: PortalPictureKeeper<PortalScreenPicture>.Read?
     var resultReadings: [[String: Any]] = []
     var resultSummaries: [[String: Any]] = []
     var ocrCounts: [String: Int] = [:]
+    // Countdowns the game states, read as the app reads them: the cooldown
+    // banner on any frame outside a presentation or input, the drone timer
+    // whenever the drone view shows (`DroneViewWatch`).
+    var countdownTracker = logic.countdownTracker
+    var bannerWatch = CooldownBannerWatch()
+    var droneViewWatch = DroneViewWatch()
+    var countdownReadings: [[String: Any]] = []
+    var countdownsStarted: [[String: Any]] = []
+    /// A read the lane took: its outcome, and for a drone read that checked
+    /// the footer, the verdict.
+    var pendingCountdown: (kind: CountdownKind, outcome: CountdownTextReader.Outcome, footer: Bool?)?
+    var countdownTrace: [[String: Any]] = []
+    /// The countdown read this frame asks the lane for: what, where, and
+    /// for a drone read, whether it checks the footer too.
+    struct CountdownAsk {
+        let kind: CountdownKind
+        let rect: CGRect
+        var checksFooter = false
+    }
+    func countdownRequest(_ image: CGImage, at time: Double) throws -> CountdownAsk? {
+        guard tracker.state != .presenting, tracker.state != .input else { return nil }
+        let look = droneViewWatch.look(at: time, labelShown: {
+            ocrCounts["droneLabelLook", default: 0] += 1
+            let gate = DroneLook.planesMayHoldLabel(image)
+            ocrCounts["droneGateNanoseconds", default: 0] += Int(clamping: gate.nanoseconds)
+            guard gate.passes else {
+                ocrCounts["droneGated", default: 0] += 1
+                return false
+            }
+            let shown = (try? DroneFooterProbe.textPixels(in: image)).map(DroneFooterProbe.showsLabel) == true
+            if shown { ocrCounts["droneLabelShown", default: 0] += 1 }
+            return shown
+        }, cells: {
+            let rect = DroneTimerProbe.textRect(width: image.width, height: image.height)
+            let cells = (try? ImageDecoder.decodeColor(image, in: rect)).map(DroneTimerProbe.pinkCells)
+            if options.countdownTrace {
+                countdownTrace.append(["time": time, "droneLabel": true, "pinkCells": cells.map(\.nonzeroBitCount) ?? -1])
+            }
+            return cells
+        })
+        if look.wantsPace { ocrCounts["droneWantsPace", default: 0] += 1 }
+        if look.reads {
+            return CountdownAsk(kind: .drone, rect: DroneTimerProbe.textRect(width: image.width, height: image.height),
+                                checksFooter: look.checksFooter)
+        }
+        let banner = try CooldownBannerDetector.detect(image: image)
+        if options.countdownTrace, let banner {
+            countdownTrace.append(["time": time, "banner": [banner.topLine, banner.bottomLine]])
+        }
+        guard bannerWatch.wantsRead(present: banner != nil, at: time), let banner else { return nil }
+        return CountdownAsk(kind: .portal, rect: banner.textRect(width: image.width))
+    }
+    /// Reads the countdown the lane admitted, to be delivered with the lane's read.
+    func takeCountdown(_ countdown: CountdownAsk, _ image: CGImage, at time: Double) throws {
+        ocrCounts["countdown", default: 0] += 1
+        if countdown.kind == .drone {
+            droneViewWatch.didSubmit(at: time, checksFooter: countdown.checksFooter)
+        } else {
+            bannerWatch.didSubmit(at: time)
+        }
+        var footer: Bool?
+        if countdown.checksFooter {
+            ocrCounts["droneFooterCheck", default: 0] += 1
+            let isDrone = try DroneFooterProbe.readCrop(image).map {
+                try CommandNoticeReader.readsDroneFooter($0, sourceTime: time, languages: languages,
+                                                         logic: commandLogic)
+            } ?? false
+            footer = isDrone
+            if !isDrone {
+                pendingCountdown = (countdown.kind, .nothing, false)
+                if options.countdownTrace { countdownTrace.append(["time": time, "read": "droneFooter", "drone": false]) }
+                return
+            }
+        }
+        guard let crop = image.cropping(to: countdown.rect) else {
+            pendingCountdown = (countdown.kind, .nothing, footer)
+            return
+        }
+        if countdown.kind == .drone { ocrCounts["droneTimerRead", default: 0] += 1 }
+        let language = languages.current
+        let read = try CountdownTextReader.reading(crop, kind: countdown.kind, language: language,
+                                                   text: logic.textMatcher(language))
+        pendingCountdown = (countdown.kind, read.outcome, footer)
+        if options.countdownTrace {
+            let described = { (lines: [CountdownTextReader.Line]) in
+                lines.map { "\($0.text) \(String(format: "%.2f", $0.confidence))" }
+            }
+            var entry: [String: Any] = ["time": time, "read": countdown.kind.rawValue, "outcome": "\(read.outcome)",
+                                        "lines": described(read.lines)]
+            if let footer { entry["footer"] = footer }
+            if let lettering = read.letteringLines { entry["letteringLines"] = described(lettering) }
+            countdownTrace.append(entry)
+        }
+    }
+    func acceptCountdown(_ countdown: (kind: CountdownKind, outcome: CountdownTextReader.Outcome, footer: Bool?),
+                         sourceTime: Double) {
+        if countdown.kind == .drone, countdown.footer == false {
+            droneViewWatch.didRead(.noValue, footer: false, sourceTime: sourceTime)
+            return
+        }
+        /// A read with a value: to the tracker, and its reading to the report.
+        func accept(_ read: CountdownRead) {
+            let accepted = countdownTracker.accept(read)
+            if countdown.kind == .portal { bannerWatch.didRead(seconds: read.seconds, confirms: accepted != nil) }
+            if countdown.kind == .drone {
+                let settles = accepted != nil || countdownTracker.runsDrone(endingWith: read)
+                droneViewWatch.didRead(.countdown(settles: settles), footer: countdown.footer, sourceTime: sourceTime)
+            }
+            guard let reading = accepted else { return }
+            var row: [String: Any] = ["kind": reading.kind.rawValue, "seconds": reading.seconds,
+                                      "sourceTime": reading.sourceTime, "endTime": reading.endTime,
+                                      "confirmedAt": sourceTime]
+            if reading.isUnusual { row["unusual"] = true }
+            countdownReadings.append(row)
+            for countdown in countdownTracker.countdowns where !countdownsStarted.contains(where: {
+                $0["endTime"] as? Double == countdown.endTime && $0["kind"] as? String == countdown.kind.rawValue
+            }) {
+                countdownsStarted.append(["kind": countdown.kind.rawValue, "endTime": countdown.endTime,
+                                          "sourceTime": countdown.sourceTime])
+            }
+        }
+        switch countdown.outcome {
+        case .seconds(let seconds, _):
+            accept(CountdownRead(kind: countdown.kind, seconds: seconds, sourceTime: sourceTime))
+        case .burnout(let seconds, _):
+            accept(CountdownRead(kind: .burnout, seconds: seconds, sourceTime: sourceTime))
+        case .otherText:
+            if countdown.kind == .portal { bannerWatch.didReadOtherText() }
+        case .nothing:
+            if countdown.kind == .portal { bannerWatch.didRead(seconds: nil, confirms: false) }
+        case .textWithDigits(let text):
+            if countdown.kind == .portal { bannerWatch.didReadTextWithDigits(text) }
+        case .ready:
+            break
+        }
+        if countdown.kind == .drone {
+            switch countdown.outcome {
+            case .seconds: break
+            case .ready: droneViewWatch.didRead(.ready, footer: countdown.footer, sourceTime: sourceTime)
+            case .otherText, .nothing, .textWithDigits, .burnout:
+                droneViewWatch.didRead(.noValue, footer: countdown.footer, sourceTime: sourceTime)
+            }
+        }
+    }
     func summary(_ result: HackResult, comparison: (any ValidatorResultComparing)?) -> [String: Any] {
         var row = result.diagnosticRow
         row["commands"] = result.context.commands.flatMap { try? encoded($0) }
@@ -534,6 +707,9 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
         if let value = ready.1 { cachedHeader = value }
         if let value = ready.2 {
             resultSession.accept(value)
+            if resultStageGateEnabled {
+                resultStageGate.noteTrackerState(resultSession.tracker?.result)
+            }
             resultReadings.append(value.diagnosticRow)
             if !pendingResultReissued { noteResultRead(value) }
         }
@@ -545,11 +721,16 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
             }
         }
         pendingGearReissued = false
-        if let value = ready.4 {
+        if ready.0.mode == .portal, let kept = pendingKeptRead {
+            // A kept picture's read, for its claim: nil when it failed.
+            pendingKeptRead = nil
+            portalKeeper.finished(kept, evidence: ready.4)
+        } else if let value = ready.4 {
             portalObserver.accept(value); portalReadings.append(value)
             if portalSettle { portalLimiter.accept(value) }
         }
         if let (frame, read) = pendingCommand { acceptCommand(frame, read); pendingCommand = nil }
+        if let countdown = pendingCountdown { acceptCountdown(countdown, sourceTime: ready.0.sourceTime); pendingCountdown = nil }
         pending = nil
     }
     var inputEvents: [[String: Any]] = []
@@ -631,6 +812,119 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
     }
     var analysedFrames = 0
 
+    // `lazyPortalLevel`'s claims and what it measures: times and counts only.
+    /// Each claim being read: its hack's start, and when the hack's gear was
+    /// delivered (its group closed or its wait ended), which goes without the
+    /// level; the level then follows.
+    var keptClaims: [Int: (startedAt: Double, deliveredAt: Double?)] = [:]
+    /// `levelsAfterGear`: hacks whose level followed their gear.
+    var lazyCounts = (kept: 0, reads: 0, failed: 0, abandoned: 0, levelsAfterGear: 0, keptBytes: 0)
+    /// Looks on which a due read waited, by what held it back.
+    var lazyBlocked: [String: Int] = [:]
+    var lazyHacks: [Int: [String: Any]] = [:]
+    /// Per portal look: the largest cell change from the last look.
+    var lazyLooks: [[String: Any]] = []
+    var lastPortalSignature: [StillSignature]?
+    var lastPortalLookAt: Double?, firstSignAfterPortal: Double?
+    /// Analysed looks without a portal screen since the last portal look,
+    /// for the visit rule: how many, how many bright, how many with a sign.
+    var othersSincePortal = (looks: 0, bright: 0, signs: 0)
+    var scannedGearGroups = 0, scannedGearEvents = 0
+    /// Two shadows of the app's pace over these frames: with the portal
+    /// screen as activity (the app without the cut) and without (with it).
+    var shadowPaces = [AnalysisRateController(), AnalysisRateController()]
+    var shadowLastSample = [-Double.infinity, -Double.infinity]
+    var shadowBusy = [false, false]
+    var shadowAnalysed = [0, 0]
+    var shadowPortalLooks = [[String: Int](), [String: Int]()]
+    var shadowLastLook = -Double.infinity
+    /// Since the last portal look: the shadow's mode on it, and its first
+    /// look at the active rate after it, with why.
+    var shadowAtPortal: [String?] = [nil, nil]
+    var shadowFirstActive: [(time: Double, reason: String)?] = [nil, nil]
+    /// The grids over the regions a picture keeps, from the decoded frame;
+    /// the app builds them from the capture's planes.
+    func keptSignature(_ image: CGImage) -> [StillSignature]? {
+        var signatures: [StillSignature] = []
+        for rect in PortalScreenReader.keptRects(width: image.width, height: image.height) {
+            guard let crop = try? ImageDecoder.decodeColor(image, in: rect) else { return nil }
+            let grid = PortalPictureKeeper<PortalScreenPicture>.grid(width: crop.width, height: crop.height)
+            guard let signature = StillSignature(rgb: crop.pixels, width: crop.width, rows: 0..<crop.height,
+                                                 frameWidth: image.width, frameHeight: image.height,
+                                                 columns: grid.columns, gridRows: grid.rows) else { return nil }
+            signatures.append(signature)
+        }
+        return signatures
+    }
+    /// The gear deliveries the app makes on this frame, at `time`: a closed
+    /// group of a hack, or a hack's wait ended without one.
+    func noteGearDeliveries(at time: Double) {
+        for group in gearGroups[scannedGearGroups...] {
+            if let hack = group.hackID, keptClaims[hack] != nil, keptClaims[hack]?.deliveredAt == nil {
+                keptClaims[hack]?.deliveredAt = time
+            }
+        }
+        scannedGearGroups = gearGroups.count
+        let gearEvents = gearSession.events
+        for event in gearEvents[scannedGearEvents...]
+            where ["waitTimeout", "frameGap", "queueLimit", "captureStopped", "endOfStream"].contains(event.reason) {
+            if let hack = event.hackID, keptClaims[hack] != nil, keptClaims[hack]?.deliveredAt == nil {
+                keptClaims[hack]?.deliveredAt = time
+            }
+        }
+        scannedGearEvents = gearEvents.count
+    }
+    /// A claim's reads through a fresh observer, claimed at its hack's start
+    /// as a lane read's would be.
+    func finishKeptClaim(_ hack: Int, reads: [PortalScreenEvidence], at time: Double) {
+        guard let claim = keptClaims.removeValue(forKey: hack) else { return }
+        var observer = logic.makePortalObserver()
+        for read in reads { observer.accept(read) }
+        if let screen = observer.claim(at: claim.startedAt) { portalScreens[hack] = screen }
+        if let delivered = claim.deliveredAt, time > delivered { lazyCounts.levelsAfterGear += 1 }
+        lazyHacks[hack]?["reads"] = reads.count
+        lazyHacks[hack]?["resolvedAt"] = time
+        lazyHacks[hack]?["gearDeliveredAt"] = claim.deliveredAt ?? NSNull()
+        lazyHacks[hack]?["attached"] = portalScreens[hack] != nil
+    }
+    /// Claims whose reads are done or that the keeper dropped. No gear waits
+    /// for them.
+    func settleKeptClaims(at time: Double) {
+        noteGearDeliveries(at: time)
+        for hack in keptClaims.keys.sorted() {
+            if portalKeeper.isDone(hack) {
+                finishKeptClaim(hack, reads: portalKeeper.resolve(hack) ?? [], at: time)
+            } else if !portalKeeper.hasClaim(hack) {
+                finishKeptClaim(hack, reads: [], at: time)
+            }
+        }
+    }
+    /// One frame for both shadow paces, after its analysis: the 20-Hz look,
+    /// each pace's decision, and whether it would have analysed the frame.
+    /// The activity a pace is told is its own last analysed frame's, as the
+    /// app's `paceBusy` is.
+    func shadowStep(at time: Double, gate: LumaGateReading?, inHack: Bool, activity: [Bool], portal: Bool) {
+        guard time < shadowLastLook || time - shadowLastLook >= 0.049 else { return }
+        shadowLastLook = time
+        for arm in 0..<2 {
+            let decision = shadowPaces[arm].decide(at: time, gate: gate, busy: shadowBusy[arm], inHack: inHack,
+                                                   constrained: false)
+            guard time < shadowLastSample[arm] || time - shadowLastSample[arm] >= decision.interval else { continue }
+            shadowLastSample[arm] = time
+            shadowBusy[arm] = activity[arm]
+            shadowAnalysed[arm] += 1
+            if portal {
+                shadowPortalLooks[arm][decision.mode.rawValue, default: 0] += 1
+                shadowAtPortal[arm] = decision.mode.rawValue
+                shadowFirstActive[arm] = nil
+            } else if shadowAtPortal[arm] != nil, shadowFirstActive[arm] == nil, decision.mode == .active {
+                let reason = shadowPaces[arm].switchedScreen ? "screenSwitch"
+                    : shadowPaces[arm].enteredCandidate ? "candidateEntry" : "evidence"
+                shadowFirstActive[arm] = (time, reason)
+            }
+        }
+    }
+
     for (index, url) in options.frames.enumerated() {
         let time = sourceTimes?[index] ?? Double(index) * options.interval
         if options.constrained {
@@ -681,12 +975,21 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
             }
             observeGearPanel(gearBounds, at: time)
             let settled = gearSettleLook(image, bounds: gearBounds, at: time)
-            if let gearBounds, let request = textSchedule.take(at: time, panelCandidate: false, resultEligible: false,
-                                                               minimumInterval: laneInterval,
-                                                               gearCandidate: true, readsHeader: false,
-                                                               gearInterval: gearInterval, gearPanelPace: gearPanelPace()) {
-                if settled == nil { ocrCounts[request.mode.rawValue, default: 0] += 1 }
-                try takeGear(request, image, bounds: gearBounds, settled: settled, at: time)
+            countdownTracker.expire(at: time)
+            let countdown = gearBounds == nil ? try countdownRequest(image, at: time) : nil
+            if gearBounds != nil || countdown != nil,
+               let request = textSchedule.take(at: time, panelCandidate: false, resultEligible: false,
+                                               minimumInterval: laneInterval,
+                                               gearCandidate: gearBounds != nil, countdownCandidate: countdown != nil,
+                                               readsHeader: false,
+                                               gearInterval: gearInterval, gearPanelPace: gearPanelPace()) {
+                if request.mode == .countdown, let countdown {
+                    try takeCountdown(countdown, image, at: time)
+                    pending = (request, nil, nil, nil, nil)
+                } else if let gearBounds {
+                    if settled == nil { ocrCounts[request.mode.rawValue, default: 0] += 1 }
+                    try takeGear(request, image, bounds: gearBounds, settled: settled, at: time)
+                }
                 consumePending(at: time)
             }
             gearSession.observe(at: time, hackID: 0, inputVisible: false, gameProgressVisible: gearBounds != nil)
@@ -745,7 +1048,8 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
         let gearBounds = readsPanels ? analysis.gearBounds : nil
         lastAnalysedShowedGear = gearBounds != nil
         if gearBounds != nil { gearPanelFrameTimes.append(time) }
-        let portalWanted = !portalSettle || portalLimiter.wantsRead(at: time)
+        // `lazyPortalLevel` reads no portal screen on view.
+        let portalWanted = !lazyPortal && (!portalSettle || portalLimiter.wantsRead(at: time))
         if readsPanels, analysis.portalCandidate, !portalWanted { portalHeld += 1 }
         let portalCandidate = readsPanels && analysis.portalCandidate && portalWanted
         if options.gearMode != "off" {
@@ -784,18 +1088,27 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
             if !ablations.contains(.header) { header = try await headerRecognizer.read(image, sourceTime: time) }
         } else if options.resultMode == "exhaustive" && options.gearMode != "live" && options.commandMode != "live" {
             if !ablations.contains(.header) { header = try await headerRecognizer.read(image, sourceTime: time) }
-            let settledResult = resultSettleLook(image, panelCandidate: panelCandidate, at: time)
-            if panelCandidate, let context = resultSession.context {
+            let resultStopped = resultStageGateEnabled && ResultStageGate.shouldStopReading(resultSession.tracker?.result)
+            let settledResult = resultStopped ? nil : resultSettleLook(image, panelCandidate: panelCandidate, at: time)
+            if panelCandidate, !resultStopped, let context = resultSession.context {
                 if let settledResult {
                     resultHeld += 1
                     resultSession.accept(settledResult); resultReadings.append(settledResult.diagnosticRow)
                 } else {
                     noteResultFrame(image, at: time)
-                    let result = try ResultScreenReader.read(image, context: context, sourceTime: time,
-                                                             languages: languages, parsers: logic.resultTextParser)
+                    let result = resultStageGateEnabled
+                        ? try resultStageGate.read(image, context: context, sourceTime: time, languages: languages,
+                                                   parsers: logic.resultTextParser)
+                        : try ResultScreenReader.read(image, context: context, sourceTime: time,
+                                                      languages: languages, parsers: logic.resultTextParser)
                     resultSession.accept(result); resultReadings.append(result.diagnosticRow)
+                    if resultStageGateEnabled {
+                        resultStageGate.noteTrackerState(resultSession.tracker?.result)
+                    }
                     noteResultRead(result)
                 }
+            } else if panelCandidate, resultStopped {
+                resultStageGate.recordStoppedSkip()
             }
         } else {
             // Constrained, as the app with power saving: headers every 1 s
@@ -804,9 +1117,69 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
                 ? AnalysisRateController.headerInterval(mode: .active, inHack: inHack(at: time), constrained: true) : nil
             if options.gearMode == "live" { observeGearPanel(gearBounds, at: time) }
             let settled = options.gearMode == "live" ? gearSettleLook(image, bounds: gearBounds, at: time) : nil
-            let settledResult = options.resultMode != "off"
+            let resultStopped = resultStageGateEnabled && ResultStageGate.shouldStopReading(resultSession.tracker?.result)
+            let offersResult = panelCandidate && !resultStopped
+            if panelCandidate, resultStopped { resultStageGate.recordStoppedSkip() }
+            let settledResult = (options.resultMode != "off" && !resultStopped)
                 ? resultSettleLook(image, panelCandidate: panelCandidate, at: time) : nil
-            if let request = textSchedule.take(at: time, panelCandidate: panelCandidate,
+            countdownTracker.expire(at: time)
+            let countdown = try countdownRequest(image, at: time)
+            // A kept picture's read, as the app's: the lane's portal turn,
+            // ahead of a header-only read, only outside a hack and its signs,
+            // a result or gear panel, an open drop group and any command or
+            // countdown.
+            let hackSignNow = slots != nil || timerVisible || partialTimerVisible
+                || (observation?.calibration != nil
+                    && engine.sessionValidatedAt.map { time >= $0 && time - $0 <= 1.0 } == true)
+            var keptRead: PortalPictureKeeper<PortalScreenPicture>.Read?
+            if lazyPortal, let due = portalKeeper.nextRead() {
+                // What holds a due read back, the first that does, counted
+                // per look.
+                let blocker = inHack(at: time) ? "inHack" : hackSignNow ? "hackSign"
+                    : panelCandidate ? "resultPanel" : gearBounds != nil ? "gearPanel"
+                    : gearTracker.isObserving ? "gearObserving"
+                    : options.commandMode != "off" && !commands.queue.isEmpty ? "command"
+                    : countdown != nil ? "countdown" : pending != nil ? "laneBusy" : nil
+                if let blocker { lazyBlocked[blocker, default: 0] += 1 } else { keptRead = due }
+            }
+            let finalHexWakeup: Bool
+            if resultStageGateEnabled, offersResult, pending == nil,
+               options.resultMode != "off", let context = resultSession.context,
+               resultStageGate.shouldCheckFinalRevealWakeup(for: context, at: time, minimumInterval: laneInterval) {
+                finalHexWakeup = ResultScreenReader.finalAppearance(in: image, count: context.glyphs.count) != .unreadable
+            } else {
+                finalHexWakeup = false
+            }
+            let wakeupRequest: GameTextSchedule.Request?
+            if finalHexWakeup, let context = resultSession.context {
+                if let taken = textSchedule.take(at: time, panelCandidate: true, resultEligible: true,
+                                                 minimumInterval: 0, gearCandidate: false,
+                                                 headerPriority: tracker.state == .presenting || tracker.state == .input,
+                                                 portalCandidate: false, commandCandidate: false,
+                                                 countdownCandidate: false, readsHeader: false,
+                                                 headerInterval: nil, gearInterval: gearInterval, gearPanelPace: nil,
+                                                 admitsHeader: { false }) {
+                    resultStageGate.noteFinalRevealWakeup(for: context, at: time)
+                    wakeupRequest = taken
+                } else {
+                    resultStageGate.noteResultUnavailable()
+                    wakeupRequest = nil
+                }
+            } else {
+                wakeupRequest = nil
+            }
+            if let read = keptRead,
+               let request = textSchedule.take(at: time, panelCandidate: false, resultEligible: false,
+                                               minimumInterval: laneInterval, portalCandidate: true,
+                                               readsHeader: false) {
+                portalKeeper.started(read)
+                pendingKeptRead = read
+                lazyCounts.reads += 1
+                let evidence = try? portalReader.read(read.picture)
+                if evidence == nil { lazyCounts.failed += 1 }
+                pending = (request, nil, nil, nil, evidence)
+                consumePending(at: time)
+            } else if let request = wakeupRequest ?? textSchedule.take(at: time, panelCandidate: offersResult,
                                                resultEligible: options.resultMode != "off" && resultSession.context != nil,
                                                minimumInterval: laneInterval,
                                                gearCandidate: options.gearMode == "live" && gearBounds != nil,
@@ -814,18 +1187,26 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
                                                portalCandidate: options.gearMode == "live" && portalCandidate,
                                                commandCandidate: options.commandMode == "live" && !commands.queue.isEmpty
                                                    && tracker.state != .presenting && tracker.state != .input,
+                                               countdownCandidate: countdown != nil,
                                                headerInterval: headerInterval,
                                                gearInterval: gearInterval, gearPanelPace: gearPanelPace()) {
                 let reissued = request.mode == .gear ? settled != nil : request.mode == .result && settledResult != nil
-                if !reissued { ocrCounts[request.mode.rawValue, default: 0] += 1 }
-                if request.mode == .result, let settledResult {
+                if !reissued, request.mode != .countdown { ocrCounts[request.mode.rawValue, default: 0] += 1 }
+                if request.mode == .countdown, let countdown {
+                    try takeCountdown(countdown, image, at: time)
+                    pending = (request, nil, nil, nil, nil)
+                } else if request.mode == .result, let settledResult {
                     resultHeld += 1
                     pendingResultReissued = true
                     pending = (request, nil, settledResult, nil, nil)
                 } else if request.mode == .result, let context = resultSession.context {
                     noteResultFrame(image, at: time)
-                    pending = (request, nil, try ResultScreenReader.read(image, context: context, sourceTime: time, languages: languages,
-                                                                         parsers: logic.resultTextParser), nil, nil)
+                    let evidence = resultStageGateEnabled
+                        ? try resultStageGate.read(image, context: context, sourceTime: time, languages: languages,
+                                                   parsers: logic.resultTextParser)
+                        : try ResultScreenReader.read(image, context: context, sourceTime: time, languages: languages,
+                                                      parsers: logic.resultTextParser)
+                    pending = (request, nil, evidence, nil, nil)
                 } else if request.mode == .gear, let gearBounds {
                     try takeGear(request, image, bounds: gearBounds, settled: settled, at: time)
                 } else if request.mode == .portal {
@@ -849,6 +1230,7 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
             shape: observation.map(shapeAblator.evidence) ?? .unavailable,
             hasValidCalibration: observation?.calibration != nil && layoutConsistent,
             hasInputTimerBar: timerVisible, partialSlots: partialSlots, hasPartialInputTimerBar: partialTimerVisible)
+        let inHackBeforeEvidence = lazyPortal && inHack(at: time)
         let produced = tracker.accept(evidence)
         if options.commandMode != "off" {
             for event in produced where event.kind == .hackStarted { commands.bind(hackID: event.hackID) }
@@ -863,7 +1245,71 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
             if !evidence.hasValidCalibration { try commands.observeMode(in: image, at: time, panelShowing: false) }
         }
         if options.gearMode != "off" {
+            if lazyPortal {
+                let freshFit = evidence.hasValidCalibration
+                    && engine.sessionValidatedAt.map { time >= $0 && time - $0 <= 1.0 } == true
+                let notice = options.commandMode != "off" && commands.showsNotice
+                let hackSign = inHack(at: time) || freshFit || slots != nil || timerVisible || partialTimerVisible || notice
+                let gate = LumaGate().read(try ImageDecoder.decode(image))
+                if let faction = analysis.portalFaction {
+                    let signature = keptSignature(image)
+                    var look: [String: Any] = ["time": time, "faction": faction.rawValue]
+                    if let signature, let last = lastPortalSignature, let lastTime = lastPortalLookAt,
+                       time - lastTime <= 0.3,
+                       let change = PortalPictureKeeper<PortalScreenPicture>.difference(signature, last) {
+                        look["change"] = change
+                    }
+                    if othersSincePortal.looks > 0 {
+                        look["othersBefore"] = othersSincePortal.looks
+                        look["brightBefore"] = othersSincePortal.bright
+                        look["signsBefore"] = othersSincePortal.signs
+                        if let signature, let last = lastPortalSignature,
+                           let change = PortalPictureKeeper<PortalScreenPicture>.difference(signature, last) {
+                            look["changeAcross"] = change
+                        }
+                    }
+                    othersSincePortal = (0, 0, 0)
+                    portalKeeper.portalLook(at: time, faction: faction, signature: signature) {
+                        let picture = portalReader.picture(of: image, sourceTime: time)
+                        if let picture { lazyCounts.kept += 1; lazyCounts.keptBytes = max(lazyCounts.keptBytes, picture.byteCount) }
+                        look["kept"] = picture != nil
+                        return picture
+                    }
+                    look["steady"] = portalKeeper.kept.last?.steady ?? false
+                    lazyLooks.append(look)
+                    lastPortalSignature = signature
+                    lastPortalLookAt = time
+                    firstSignAfterPortal = nil
+                } else {
+                    if hackSign, firstSignAfterPortal == nil, lastPortalLookAt != nil { firstSignAfterPortal = time }
+                    othersSincePortal.looks += 1
+                    if gate?.isCandidate == false { othersSincePortal.bright += 1 }
+                    if hackSign { othersSincePortal.signs += 1 }
+                    portalKeeper.otherLook(at: time, hackSign: hackSign, bright: gate?.isCandidate == false)
+                }
+                let others = gearBounds != nil || gearTracker.isObserving || panelCandidate || slots != nil
+                    || timerVisible || partialTimerVisible || freshFit || notice
+                shadowStep(at: time, gate: gate, inHack: inHackBeforeEvidence,
+                           activity: [others || analysis.portalCandidate, others], portal: analysis.portalCandidate)
+            }
             for event in produced where event.kind == .hackStarted {
+                if lazyPortal {
+                    let pictures = portalKeeper.kept.map { ["time": $0.time, "steady": $0.steady] as [String: Any] }
+                    let claimed = portalKeeper.claim(hackID: event.hackID, at: event.time)
+                    if claimed { keptClaims[event.hackID] = (event.time, nil) }
+                    lazyHacks[event.hackID] = [
+                        "hackID": event.hackID, "startedAt": event.time, "claimed": claimed,
+                        "pictures": claimed ? pictures : [],
+                        "lastPortalLook": lastPortalLookAt ?? NSNull(), "firstSign": firstSignAfterPortal ?? NSNull(),
+                        "paces": (0..<2).map { arm -> [String: Any] in
+                            ["arm": arm == 0 ? "portalActive" : "lazy", "atLastPortalLook": shadowAtPortal[arm] ?? NSNull(),
+                             "firstActiveAfter": shadowFirstActive[arm]?.time ?? NSNull(),
+                             "reason": shadowFirstActive[arm]?.reason ?? NSNull()]
+                        }]
+                    lastPortalLookAt = nil; firstSignAfterPortal = nil
+                    shadowAtPortal = [nil, nil]; shadowFirstActive = [nil, nil]
+                    continue
+                }
                 if let screen = portalObserver.claim(at: event.time) { portalScreens[event.hackID] = screen }
                 portalLimiter.reset()
             }
@@ -874,6 +1320,7 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
                 inputVisible: timerVisible || slots?.highlightedIndex != nil,
                 gameProgressVisible: panelCandidate || gearBounds != nil, inputPhase: tracker.state)
             if let result = resultSession.tracker?.result { gearSession.accept(result) }
+            if lazyPortal { settleKeptClaims(at: time) }
         }
         lastTimerVisible = timerVisible
         let oldComparison = resultSession.comparison
@@ -912,6 +1359,24 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
             gearGroups.append(gearSession.close(closed))
         }
         gearSession.invalidate(at: lastFrameTime ?? 0, reason: "endOfStream")
+    }
+    if lazyPortal {
+        // As the app's close: a kept read in flight is taken, and the claims
+        // still waiting are read now, off the lane.
+        let end = lastFrameTime ?? 0
+        if pendingKeptRead != nil { consumePending(at: .infinity) }
+        noteGearDeliveries(at: end)
+        while let read = portalKeeper.nextRead() {
+            portalKeeper.started(read)
+            lazyCounts.reads += 1
+            let evidence = try? portalReader.read(read.picture)
+            if evidence == nil { lazyCounts.failed += 1 }
+            portalKeeper.finished(read, evidence: evidence)
+        }
+        for hack in keptClaims.keys.sorted() {
+            if !portalKeeper.isDone(hack) { lazyCounts.abandoned += 1 }
+            finishKeptClaim(hack, reads: portalKeeper.resolve(hack) ?? portalKeeper.abandon(hack) ?? [], at: end)
+        }
     }
     let finalChecks = validator.finish(at: lastFrameTime ?? 0)
     resultSession.accept(finalChecks)
@@ -979,7 +1444,21 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
     if windowCover.frames > 0 {
         report["windowCover"] = ["frames": windowCover.frames, "rows": windowCover.rows, "timers": windowCover.timers]
     }
-    if portalSettle { report["portalHeld"] = portalHeld }
+    if portalSettle || lazyPortal { report["portalHeld"] = portalHeld }
+    if lazyPortal {
+        report["lazyPortal"] = [
+            "picturesKept": lazyCounts.kept, "largestPictureBytes": lazyCounts.keptBytes,
+            "reads": lazyCounts.reads, "failedReads": lazyCounts.failed,
+            "claimsAbandoned": lazyCounts.abandoned, "levelsAfterGear": lazyCounts.levelsAfterGear,
+            "readsWaited": lazyBlocked,
+            "hacks": lazyHacks.keys.sorted().compactMap { lazyHacks[$0] },
+            "looks": lazyLooks,
+            "shadowPaces": (0..<2).map { arm -> [String: Any] in
+                ["arm": arm == 0 ? "portalActive" : "lazy", "analysedFrames": shadowAnalysed[arm],
+                 "portalLooks": shadowPortalLooks[arm]]
+            }
+        ] as [String: Any]
+    }
     if gearSettle { report["gearHeld"] = gearHeld }
     if resultSettle { report["resultHeld"] = resultHeld }
     if leanGearRead || settlesGearLanguage {
@@ -993,6 +1472,10 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
         report["gearWithheld"] = withheld
     }
     if options.logic != .swift { report["logic"] = logic.name }
+    // Only when read, so a report without the game's countdowns is unchanged.
+    if !countdownReadings.isEmpty { report["countdownReadings"] = countdownReadings }
+    if !countdownsStarted.isEmpty { report["countdowns"] = countdownsStarted }
+    if options.countdownTrace { report["countdownTrace"] = countdownTrace }
     if options.gearMode != "off" {
         report["gearSampling"] = ["mode": options.gearMode, "simulatedLatency": options.ocrLatency,
                                   "constrained": options.constrained, "analysedFrames": analysedFrames,
@@ -1012,6 +1495,7 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
             row["recognizedQuantity"] = group.recognizedQuantity
             row["unidentifiedQuantity"] = group.unidentifiedQuantity
             row["bothPanelsRead"] = group.bothPanelsRead
+            row["dropReadInFull"] = group.dropReadInFull
             return row
         }
         report["gearReadings"] = try encoded(gearReadings)
@@ -1055,10 +1539,51 @@ func replay(_ options: ReplayOptions, glyphsURL: URL) async throws {
     let json = try JSONSerialization.data(withJSONObject: report,
                                           options: [.prettyPrinted, .sortedKeys])
     print(String(decoding: json, as: UTF8.self))
+    emitVisionStatsIfEnabled()
     exit(failures.isEmpty ? 0 : 1)
 }
 
+final class ReplayVisionStats: @unchecked Sendable {
+    static let shared = ReplayVisionStats()
+    let enabled = ProcessInfo.processInfo.environment["DG_PRINT_TEXT_READS"] == "1"
+    private let lock = NSLock()
+    private var counts: [TextReadKind: Int] = [:]
+    private var nanos: [TextReadKind: UInt64] = [:]
+
+    func install() {
+        guard enabled else { return }
+        TextReadProbe.setObserver { kind, ns in
+            self.lock.withLock {
+                self.counts[kind, default: 0] += 1
+                self.nanos[kind, default: 0] &+= ns
+            }
+        }
+    }
+
+    func emit() {
+        guard enabled else { return }
+        TextReadProbe.setObserver(nil)
+        let summary = lock.withLock { () -> String in
+            var parts: [String] = []
+            var totalCalls = 0
+            var totalMs = 0.0
+            for kind in TextReadKind.allCases {
+                let c = counts[kind, default: 0]
+                guard c > 0 else { continue }
+                let ms = Double(nanos[kind, default: 0]) / 1e6
+                totalCalls += c; totalMs += ms
+                parts.append("\(kind):\(c)(\(String(format: "%.0f", ms))ms)")
+            }
+            return "VISION_STATS total=\(totalCalls) (\(String(format: "%.0f", totalMs))ms) " + parts.joined(separator: " ")
+        }
+        FileHandle.standardError.write(Data((summary + "\n").utf8))
+    }
+}
+
+func emitVisionStatsIfEnabled() { ReplayVisionStats.shared.emit() }
+
 if #available(macOS 15.0, iOS 18.0, *) {
+    ReplayVisionStats.shared.install()
     do {
         try await replay(options, glyphsURL: glyphsURL)
     } catch let error as ReplayError {

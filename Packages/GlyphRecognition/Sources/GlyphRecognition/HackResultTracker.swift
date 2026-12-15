@@ -38,6 +38,9 @@ public struct HackResultTracker: Sendable {
     private var hacking = Run<Int>()
     private var speed = Run<Int>()
     private var slots: [Run<ResultSlotAppearance>]
+    /// The outcomes read from the screen. `result.outcomes` are these, settled
+    /// by a final Speed Bonus (`settleOutcomes`).
+    private var readOutcomes: [GameSlotOutcome]
     private var conflictedSlots: Set<Int> = []
     private var absentSince: Double?
     private var exitSince: Double?
@@ -47,6 +50,7 @@ public struct HackResultTracker: Sendable {
         result = HackResult(context: context, outcomes: Array(repeating: .unknown, count: context.glyphs.count),
                             outcomeTimes: Array(repeating: nil, count: context.glyphs.count))
         slots = Array(repeating: Run(), count: context.glyphs.count)
+        readOutcomes = Array(repeating: .unknown, count: context.glyphs.count)
     }
 
     @discardableResult
@@ -73,12 +77,12 @@ public struct HackResultTracker: Sendable {
             if slots[index].accept(known, at: time, policy: policy), let known {
                 let outcome: GameSlotOutcome = known == .gold ? .accepted : .rejected
                 // Contradiction is uncertainty, not permission to overwrite a result.
-                if result.outcomes[index] != .unknown && result.outcomes[index] != outcome {
+                if readOutcomes[index] != .unknown && readOutcomes[index] != outcome {
                     conflictedSlots.insert(index)
-                    result.outcomes[index] = .unknown
+                    readOutcomes[index] = .unknown
                     result.outcomeTimes[index] = nil
                 } else {
-                    result.outcomes[index] = outcome
+                    readOutcomes[index] = outcome
                     result.outcomeTimes[index] = result.outcomeTimes[index] ?? time
                 }
             }
@@ -152,11 +156,27 @@ public struct HackResultTracker: Sendable {
     }
 
     private mutating func updateState() {
+        settleOutcomes()
         if result.firstPanelTime == nil {
             result.state = result.closedAt == nil ? .awaiting : .notObserved
         } else {
             result.state = result.finalHackingBonus != nil && result.finalSpeedBonus != nil
                 && !result.outcomes.contains(.unknown) ? .complete : .partial
         }
+    }
+
+    /// Ingress awards a Speed Bonus only when every Glyph of the hack was
+    /// drawn correctly, so under a final Speed Bonus above 0% every outcome
+    /// still unread is accepted, exactly as if read. A Glyph read as rejected,
+    /// or read both ways, contradicts that: nothing is settled and the result
+    /// says so for the results log. Recomputed on every change, so a final
+    /// value reopened, or a rejection read later, takes the settled outcomes
+    /// back. Docs/RESULT_RECOGNITION.md, rule 7.
+    private mutating func settleOutcomes() {
+        let awarded = (result.finalSpeedBonus ?? 0) > 0
+        let readRejected = readOutcomes.contains(.rejected) || !conflictedSlots.isEmpty
+        result.speedBonusContradiction = awarded && readRejected
+        result.outcomes = awarded && !readRejected
+            ? readOutcomes.map { $0 == .unknown ? .accepted : $0 } : readOutcomes
     }
 }

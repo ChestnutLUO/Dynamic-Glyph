@@ -123,6 +123,13 @@ struct GearReportTests {
         #expect(GearReportBuilder.logLines([otherHack, queue, level].joined(separator: "\n"), group: nil, hackID: 2)
                 == [queue, level])
 
+        let awaited = try row(["kind": "portalLevelAwaited", "hackID": 2, "time": 41])
+        let keptRead = try row(["kind": "portalScreen", "keptFor": 2, "sourceTime": 30])
+        let otherRead = try row(["kind": "portalScreen", "keptFor": 1, "sourceTime": 10])
+        let late = try row(["kind": "portalLevelLate", "hackID": 2, "time": 90, "gearDeliveredAt": 41, "level": true])
+        #expect(GearReportBuilder.logLines([awaited, otherRead, keptRead, level, late].joined(separator: "\n"),
+                                           group: nil, hackID: 2) == [awaited, keptRead, level, late])
+
         let gear = HackGearAttachment(captureSessionID: 1, hackID: 2, reading: .notRead(reason: "waitTimeout"),
                                       sessionFolder: "spikeB-2001-01-09T00-00-00Z")
         let folder = documents.url.appendingPathComponent("report")

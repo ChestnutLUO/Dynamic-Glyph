@@ -6,6 +6,8 @@ public enum TextReadKind: Int, CaseIterable, Sendable {
     case headerFast, headerAccurate, resultPanel, commandNotice, droneFooter, gearPanel, portalScreen
     /// The drone footer read fast, for English; `droneFooter` is accurate.
     case droneFooterFast
+    /// A portal's cooldown message, and the drone view's move timer.
+    case cooldownBanner, droneTimer
 }
 
 /// Times each Vision text request, for the Diagnostics page's Power section.

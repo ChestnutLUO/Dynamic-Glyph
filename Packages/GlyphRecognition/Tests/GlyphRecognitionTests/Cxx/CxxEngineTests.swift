@@ -598,6 +598,36 @@ struct CxxEngineTests {
         #expect(try makeReplayEngine(.swift, cuts: [], table: overEdges, layout: GameUILayout()).name == "swift")
     }
 
+    @Test("Direct planes with buildsTopBand == false skip eager RGB decode and match topBand(_:) byte for byte")
+    func lazyTopBandMatchesEager() throws {
+        let fixtures = try Self.fixtures(in: ["Recording", "WindowCover"]).prefix(4)
+        try #require(!fixtures.isEmpty)
+        let engine = try CxxFrameRecognitionEngine(table: nil, cuts: .directPlanes)
+        let eagerRequest = FrameAnalysisRequest(assistsGlyphs: false, searchesArray: false, checksGear: false,
+                                                checksPortal: false, readsStrip: true, buildsTopBand: true)
+        let lazyRequest = FrameAnalysisRequest(assistsGlyphs: false, searchesArray: false, checksGear: false,
+                                               checksPortal: false, readsStrip: true, buildsTopBand: false)
+        for fixture in fixtures {
+            for format in PlaneFormat.allCases {
+                let buffer = try Self.pixelBuffer(fixture.image, format: format)
+                try Self.withPlanes(buffer, format: format) { planes in
+                    let eager = try engine.analyze(FrameInput(planes: planes, time: 0) { fixture.image },
+                                                   request: eagerRequest)
+                    let lazy = try engine.analyze(FrameInput(planes: planes, time: 0) { fixture.image },
+                                                  request: lazyRequest)
+                    let label = "\(format.rawValue) \(fixture.name)"
+                    #expect(eager.topBand != nil, "\(label): eager builds topBand")
+                    #expect(lazy.topBand == nil, "\(label): lazy leaves topBand nil")
+                    Self.expectSlotsMatch(lazy.slots, eager.slots, label)
+                    #expect(lazy.slotCover == eager.slotCover, "\(label): slotCover")
+                    #expect(lazy.hasInputTimerBar == eager.hasInputTimerBar, "\(label): timer bar")
+                    let onDemand = engine.topBand(planes)
+                    Self.expectTopBandsMatch(onDemand, eager.topBand, "\(label): on-demand topBand")
+                }
+            }
+        }
+    }
+
     @Test("The linked core is the ABI the bridge was written for")
     func version() throws {
         #expect(GlyphCore.version == GlyphCore.expectedVersion)
@@ -622,6 +652,8 @@ struct CxxEngineTests {
         try ReplayCut.validate([.headerStillSkip, .headerWindowMask], engine: .swift)
         #expect(try ReplayCut.parse("headerStillSkip,headerCoverSkip") == [.headerStillSkip, .headerCoverSkip])
         try ReplayCut.validate([.headerCoverSkip], engine: .swift)
+        #expect(try ReplayCut.parse("lazyPortalLevel") == [.lazyPortalLevel])
+        try ReplayCut.validate([.lazyPortalLevel], engine: .swift)
         try ReplayCut.validate(Set(ReplayCut.allCases), engine: .cpp)
         #expect(throws: ReplayError.self) { try ReplayCut.validate([.huntHalf], engine: .swift) }
         #expect(ReplayCut.engineCuts(Set(ReplayCut.allCases)) == [.directPlanes, .huntBand, .huntHalf])

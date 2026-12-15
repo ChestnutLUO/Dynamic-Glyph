@@ -11,14 +11,10 @@ protocol RecordingNotificationSending {
 
 /// Local notifications work while Ingress is in front; no server or push
 /// registration is involved. Permission is requested from the recording toggle.
+/// Foreground presentation is handled by `AppNotificationDelegate`.
 @MainActor
-final class LocalRecordingNotifications: NSObject, RecordingNotificationSending, UNUserNotificationCenterDelegate {
+final class LocalRecordingNotifications: RecordingNotificationSending {
     private let center = UNUserNotificationCenter.current()
-
-    override init() {
-        super.init()
-        center.delegate = self
-    }
 
     func authorization(requestIfNeeded: Bool) async -> Bool {
         let settings = await center.notificationSettings()
@@ -42,11 +38,6 @@ final class LocalRecordingNotifications: NSObject, RecordingNotificationSending,
     func remove(identifier: String) {
         center.removePendingNotificationRequests(withIdentifiers: [identifier])
         center.removeDeliveredNotifications(withIdentifiers: [identifier])
-    }
-
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                           willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        notification.request.identifier.hasPrefix("recording-limit.") ? [.banner, .list, .sound] : []
     }
 }
 

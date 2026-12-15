@@ -36,6 +36,8 @@ public struct RecognitionLogicSet {
     /// A class in both arms; the caller holds this one for the session.
     public let commandNoticeCapture: any CommandNoticeCapturing
     public var portalObserver: any PortalLevelObserving
+    /// The countdowns the game stated (HackCountdowns.swift).
+    public var countdownTracker: any HackCountdownTracking
 
     // MARK: Text logic, made per language as the Swift values were
 
@@ -75,7 +77,7 @@ public struct RecognitionLogicSet {
                 inputValidator: (any PlayerInputValidating)?, predictor: (any SequencePredicting)?,
                 pace: any AnalysisPacing, textSchedule: any GameTextScheduling,
                 languageMemory: any GameLanguageRemembering, commandNoticeCapture: any CommandNoticeCapturing,
-                portalObserver: any PortalLevelObserving,
+                portalObserver: any PortalLevelObserving, countdownTracker: any HackCountdownTracking,
                 textMatcher: @escaping @Sendable (GameLanguage) -> any GameTextMatching,
                 headerPhraseMatcher: @escaping @Sendable (GameLanguage) -> any HeaderPhraseMatching,
                 resultTextParser: @escaping @Sendable (GameLanguage) -> any ResultTextParsing,
@@ -106,6 +108,7 @@ public struct RecognitionLogicSet {
         self.languageMemory = languageMemory
         self.commandNoticeCapture = commandNoticeCapture
         self.portalObserver = portalObserver
+        self.countdownTracker = countdownTracker
         self.textMatcher = textMatcher
         self.headerPhraseMatcher = headerPhraseMatcher
         self.resultTextParser = resultTextParser
@@ -166,6 +169,7 @@ public func makeSwiftLogicSet(table: GlyphTable?, sequenceTable: SequenceTable?,
         languageMemory: languages,
         commandNoticeCapture: CommandNoticeCapture(),
         portalObserver: PortalLevelObserver(),
+        countdownTracker: HackCountdownTracker(),
         textMatcher: { GameText($0) },
         headerPhraseMatcher: { HeaderPhraseMatcher(language: $0) },
         resultTextParser: { ResultTextParser(language: $0) },

@@ -8,7 +8,8 @@ struct RecognitionEngineSelectionTests {
     private typealias Configuration = RecognitionEngineSelection.Configuration
 
     private static let defaultCuts: Set<RecognitionCut> = [.directPlanes, .lazyImage, .huntBand, .huntHalf,
-                                                           .planeGate, .headerStillSkip, .gearLeanRead]
+                                                           .planeGate, .headerStillSkip, .gearLeanRead,
+                                                           .headerVisualCache, .commandNoticeCache]
 
     private func isolated() throws -> (AppPreferences, UserDefaults, String) {
         let suite = "dynamicglyph-selection-\(UUID().uuidString)"
@@ -21,7 +22,7 @@ struct RecognitionEngineSelectionTests {
                       cuts: preferences.recognitionCuts)
     }
 
-    @Test("A fresh install shows New, which is the defaults: C++ engine, Swift logic, the seven cuts")
+    @Test("A fresh install shows New, which is the defaults: C++ engine, Swift logic, the nine cuts")
     func freshInstall() throws {
         let (preferences, defaults, suite) = try isolated()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -47,6 +48,9 @@ struct RecognitionEngineSelectionTests {
                                           : Configuration(engine: .swift, logic: .swift, cuts: [])
             #expect(configuration(relaunched) == expected)
         }
+        // New clears the stored cut list so future default updates apply automatically.
+        RecognitionEngineSelection.new.apply(to: preferences)
+        #expect(defaults.object(forKey: AppPreferences.recognitionCutsKey) == nil)
         // Old stores its empty list, so the defaults don't come back.
         RecognitionEngineSelection.old.apply(to: preferences)
         #expect(defaults.stringArray(forKey: AppPreferences.recognitionCutsKey) == [])
@@ -109,5 +113,51 @@ struct RecognitionEngineSelectionTests {
         #expect(preferences.recognitionCuts == Self.defaultCuts)
         RecognitionEngineSelection.new.apply(to: preferences)
         #expect(RecognitionEngineSelection(preferences) == .new)
+    }
+
+    @Test("One-time migration upgrades legacy New snapshots to follow defaults without touching Old or custom choices")
+    func migratesLegacyNewSnapshotsOnce() throws {
+        // Every historical New (C++) snapshot (4/5/6/7 cuts) with cpp+swift migrates to follow defaults.
+        for snapshot in AppPreferences.legacyDefaultRecognitionCuts {
+            let (preferences, defaults, suite) = try isolated()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            preferences.recognitionEngine = .cpp
+            preferences.recognitionLogic = .swift
+            preferences.recognitionCuts = snapshot
+            #expect(RecognitionEngineSelection(preferences) == .custom)
+            preferences.migrateLegacyRecognitionCutsIfNeeded()
+            #expect(defaults.object(forKey: AppPreferences.recognitionCutsKey) == nil)
+            #expect(RecognitionEngineSelection(preferences) == .new)
+            #expect(preferences.recognitionCuts == Self.defaultCuts)
+
+            // Once migrated, an explicit tester toggle back to the 7-cut set is preserved across relaunches.
+            preferences.recognitionCuts = snapshot
+            preferences.migrateLegacyRecognitionCutsIfNeeded()
+            #expect(RecognitionEngineSelection(preferences) == .custom)
+            #expect(preferences.recognitionCuts == snapshot)
+        }
+
+        // Old (Swift) stays Old.
+        do {
+            let (preferences, defaults, suite) = try isolated()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            RecognitionEngineSelection.old.apply(to: preferences)
+            preferences.migrateLegacyRecognitionCutsIfNeeded()
+            #expect(RecognitionEngineSelection(preferences) == .old)
+            #expect(preferences.recognitionCuts.isEmpty)
+        }
+
+        // Explicit custom cuts (e.g. gearSettle added or C++ logic) stay Custom.
+        do {
+            let (preferences, defaults, suite) = try isolated()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            preferences.recognitionEngine = .cpp
+            preferences.recognitionLogic = .swift
+            let custom = Self.defaultCuts.union([.gearSettle])
+            preferences.recognitionCuts = custom
+            preferences.migrateLegacyRecognitionCutsIfNeeded()
+            #expect(RecognitionEngineSelection(preferences) == .custom)
+            #expect(preferences.recognitionCuts == custom)
+        }
     }
 }

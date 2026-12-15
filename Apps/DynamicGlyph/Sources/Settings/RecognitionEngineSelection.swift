@@ -4,12 +4,13 @@ import Foundation
 /// The player's choice of recognition, as one setting over the engine (pixel
 /// steps), the logic after it and the power cuts. New is what a player who
 /// never chose runs: `AppPreferences`' defaults, the C++ engine with the Swift
-/// logic and seven cuts. Old is the Swift engine and logic with no cuts, the
-/// recognition every build shipped before the C++ engine became the default;
-/// the Swift engine honours `lazyImage`, `planeGate`, `headerStillSkip` and
-/// `gearLeanRead`, so Old turns the cuts off rather than leaving them as New
-/// set them. Choosing either writes all three, replacing cuts set in
-/// Diagnostics. Anything else, as Diagnostics can leave the preferences, is
+/// logic and `defaultRecognitionCuts`. Old is the Swift engine and logic with
+/// no cuts, the recognition every build shipped before the C++ engine became
+/// the default; the Swift engine honours `RecognitionCut.swiftEngineCuts`, so
+/// Old stores an empty cut list rather than leaving them unset. Choosing New
+/// clears `recognitionCutsKey` so the install follows future updates to
+/// `defaultRecognitionCuts` instead of freezing an older snapshot and drifting
+/// into Custom. Anything else, as Diagnostics can leave the preferences, is
 /// custom and changes nothing until the player picks again.
 enum RecognitionEngineSelection: Equatable, Sendable {
     /// Swift engine and Swift logic, no cuts.
@@ -64,13 +65,19 @@ enum RecognitionEngineSelection: Equatable, Sendable {
             .eraseToAnyPublisher()
     }
 
-    /// Writes the choice's engine, logic and cuts. `custom` is not a choice
-    /// and leaves them as they are.
+    /// Writes the choice's engine, logic and cuts. `.new` clears the stored
+    /// cut list so future updates to `defaultRecognitionCuts` apply
+    /// automatically; `.old` stores an explicit empty list; `.custom` is not a
+    /// choice and leaves them as they are.
     func apply(to preferences: AppPreferences) {
         guard let configuration else { return }
         preferences.recognitionEngine = configuration.engine
         preferences.recognitionLogic = configuration.logic
-        preferences.recognitionCuts = configuration.cuts
+        if self == .new {
+            preferences.resetRecognitionCutsToDefault()
+        } else {
+            preferences.recognitionCuts = configuration.cuts
+        }
     }
 
     var label: String {

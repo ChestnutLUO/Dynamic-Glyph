@@ -27,6 +27,36 @@
       },
       "shouldTranslate" : false
     },
+    "NSAlarmKitUsageDescription" : {
+      "comment" : "Shown by iOS when the player first chooses Alarm for long-cooldown reminders.",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Dynamic Glyph sets an alarm for when a long cooldown you chose to be reminded of ends."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Glyph は、リマインドを選んだ長いクールダウンが終わる時刻にアラームを設定します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Glyph 会在你选择提醒的长冷却结束时设置闹钟。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dynamic Glyph 會在你選擇提醒的長冷卻結束時設定鬧鐘。"
+          }
+        }
+      }
+    },
     "NSPhotoLibraryAddUsageDescription" : {
       "comment" : "Shown by iOS when the app first asks to add a recording to Photos.",
       "extractionState" : "extracted_with_value",

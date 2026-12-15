@@ -136,6 +136,51 @@ struct HackStatisticsTests {
         #expect(!none.hasGear && none.itemsPerDrop == nil)
     }
 
+    /// Each case: the panels, whether a hack's gear is complete, and whether
+    /// a drop no hack claimed is.
+    var completeness: [(panels: [GearDropSummary.Panel], hack: Bool, drop: Bool, label: String)] {
+        let item = entry("XMP Burster", level: 6, quantity: 3), unnamed = entry(nil, quantity: 2)
+        func panel(_ stage: GearDropStage, _ entries: [GearDropEntry]? = nil, partial: Bool = false,
+                   underName: Bool = false) -> GearDropSummary.Panel {
+            .init(stage: stage, entries: entries ?? [item], partial: partial, bonusTitleUnderName: underName)
+        }
+        return [
+            ([panel(.portal), panel(.bonus)], true, true, "portal and Bonus panels read in full"),
+            ([panel(.portal, partial: true), panel(.bonus)], false, false, "portal and Bonus, one partial"),
+            ([panel(.bonus, underName: true)], true, true, "only the panel under the name, read in full"),
+            ([panel(.bonus, partial: true, underName: true)], false, false, "only the panel under the name, partial"),
+            ([panel(.bonus)], false, true, "only an ordinary Bonus panel"),
+            ([panel(.portal)], false, true, "only a portal panel"),
+            ([panel(.portal), panel(.bonus, [item, unnamed])], false, false, "portal and Bonus, a row unidentified"),
+            ([panel(.bonus, [item, unnamed], underName: true)], false, false, "under the name, a row unidentified"),
+        ]
+    }
+
+    @Test("A drop shown as one Bonus panel under the portal's name is complete on the card and in Statistics; a lone ordinary Bonus panel is not")
+    func bonusTitleUnderName() throws {
+        for sample in completeness {
+            let summary = GearDropSummary(groupID: 1, startedAt: 0, closedAt: 1, closeReason: "panelLeft", hackID: 1,
+                                          association: .ordered, panels: sample.panels)
+            // The hack card's test, and a drop card's.
+            #expect(summary.isComplete(asDrop: false) == sample.hack, "\(sample.label)")
+            #expect(summary.isComplete(asDrop: true) == sample.drop, "\(sample.label)")
+            let hacks = HackStatistics(records: [record("a", daysAgo: 0, gear: .read(summary),
+                                                        commands: commands(keys: .requestKey))],
+                                       period: .today, now: now, calendar: calendar)
+            #expect(hacks.gearComplete == (sample.hack ? 1 : 0) && hacks.gearPartial == (sample.hack ? 0 : 1),
+                    "\(sample.label)")
+            let row = try #require(hacks.keyCommandRows.first, "\(sample.label)")
+            #expect(row.hacks == 1 && row.measured == (sample.hack ? 1 : 0), "\(sample.label)")
+            var unclaimed = summary
+            unclaimed.hackID = nil
+            unclaimed.association = .noWaitingHack
+            let drop = GearDropRecord(id: "d", date: now, drop: GearDrop(captureSessionID: 1, summary: unclaimed))
+            let drops = HackStatistics(records: [], drops: [drop], period: .today, now: now, calendar: calendar)
+            #expect(drops.gearComplete == (sample.drop ? 1 : 0) && drops.gearPartial == (sample.drop ? 0 : 1),
+                    "\(sample.label)")
+        }
+    }
+
     func dropRecord(_ id: String, daysAgo: Double, _ entries: [GearDropEntry], partial: Bool = false,
                     association: GearDropSummary.Association = .noWaitingHack) -> GearDropRecord {
         let summary = GearDropSummary(groupID: 1, startedAt: 0, closedAt: 1, closeReason: "panelLeft", hackID: nil,
@@ -365,5 +410,11 @@ struct HackStatisticsTests {
         var unseen = HackCommandSummary()
         unseen.presentation.status = .unresolved; unseen.gear.status = .unresolved
         #expect(HackCommandSummary.cardText(unseen) == "Speed command uncertain · Key command uncertain")
+
+        #expect(!HackCommandSummary().hasNotableCommand)
+        #expect(commands(speed: .complex).hasNotableCommand)
+        #expect(commands(keys: .requestKey).hasNotableCommand)
+        #expect(commands(drone: true).hasNotableCommand)
+        #expect(unseen.hasNotableCommand)
     }
 }

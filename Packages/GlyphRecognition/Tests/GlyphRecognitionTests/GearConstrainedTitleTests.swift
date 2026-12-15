@@ -72,7 +72,7 @@ struct GearConstrainedTitleTests {
           arguments: GearConstrainedTitleFixtures.recoveredTitles)
     func chineseOnlyTitle(_ title: String) throws {
         // Scripted: whether a drawn name reads at 1.0 on the
-        // panel crop is up to the machine's Vision. Here the first family
+        // title-zone crop is up to the machine's Vision. Here the first family
         // reads it at 1.0 there, as on the Simulator.
         typealias Scripted = GearScriptedTitleRead
         let families = GearDropScreenReader.titleFamilies
@@ -92,36 +92,36 @@ struct GearConstrainedTitleTests {
             #expect(reading.evidence.entries == expected.entries)
             #expect(reading.evidence.unreadableRows == 0)
             #expect(!reading.untitledPanel)
-            // One title pass did, on the panel crop: no title-zone fallback.
-            #expect(reading.titlePasses == [.init(crop: .panel, languages: families[0])], "\(reading.titlePasses)")
+            // One title pass did, on the title-zone crop.
+            #expect(reading.titlePasses == [.init(crop: .zone, languages: families[0])], "\(reading.titlePasses)")
         }
     }
 
-    @Test("A name every family reads at 0.5 stays unread: the 0.7 floor is unchanged; it is an untitled panel")
+    @Test("A 0.5 CJK title with a drop body is read as a portal panel; without a drop body, the 0.7 floor is unchanged")
     func halfConfidenceName() throws {
-        // As the field session's hack 3: the English pass has no title line and every
-        // family scores the name 0.5, in either crop, unconstrained as well.
-        // Scripted: a drawn name's score is up to the machine's
-        // Vision (a Mac's zh-Hant pass read this one at 1.0, the Simulator
-        // at 0.5); this checks the 0.7 floor itself.
+        // As in two field sessions: the English pass has no title
+        // line and every CJK family scores the portal name 0.5. When the body
+        // already parses as a drop panel, the present non-reserved title line
+        // establishes the portal panel; without a drop body, 0.5 stays unread.
         typealias Scripted = GearScriptedTitleRead
         let families = GearDropScreenReader.titleFamilies
         for retries in [false, true] {
-            let reading = try Scripted.read(panel: Scripted.rows, retries: retries) { _, _ in
+            let withBody = try Scripted.read(panel: Scripted.rows, retries: retries) { _, _ in
                 [Scripted.title("测试地点", 0.5)]
             }
-            #expect(reading.evidence.stage == .unknown && reading.evidence.entries.isEmpty,
-                    "retries \(retries): \(reading.titlePasses)")
-            #expect(reading.untitledPanel, "retries \(retries): its rows are a drop panel's")
-            let titles = reading.titlePasses
-            #expect(retries ? titles.count == 3 : titles.count <= 2, "\(titles)")
-            if retries {
-                // Every family, on the panel crop, as before.
-                #expect(titles.map(\.languages) == families && titles.allSatisfy { $0.crop == .panel }, "\(titles)")
-            } else {
-                // One family: the panel crop, then the title-zone fallback.
-                #expect(titles.allSatisfy { $0.languages == families[0] }, "\(titles)")
+            #expect(withBody.evidence.stage == .portal && withBody.evidence.entries.count == 2,
+                    "retries \(retries): \(withBody.titlePasses)")
+            #expect(!withBody.untitledPanel, "retries \(retries)")
+            let titles = withBody.titlePasses
+            #expect(titles.map(\.languages) == (retries ? families : [families[0]])
+                    && titles.allSatisfy { $0.crop == .zone }, "\(titles)")
+
+            // Without a drop body (e.g. map text or unknown rows), the 0.7 floor still rejects 0.5.
+            let withoutBody = try Scripted.read(panel: [Scripted.row("x2 Unknown Thing")], retries: retries) { _, _ in
+                [Scripted.title("测试地点", 0.5)]
             }
+            #expect(withoutBody.evidence.stage == .unknown && withoutBody.evidence.entries.isEmpty,
+                    "no drop body must stay unknown: retries \(retries)")
         }
     }
 
@@ -273,24 +273,27 @@ enum GearScriptedTitleRead {
 
     /// An English game's read of a panel whose item pass gave `panel`;
     /// `script` answers each title pass (its crop and family) in Vision's place.
-    static func read(panel: [ResultTextLine], retries: Bool,
+    static func read(panel: [ResultTextLine], retries: Bool, allowsUnconfidentTitle: Bool = true,
                      memory: GearTitleLanguageMemory = GearTitleLanguageMemory(),
                      script: (Crop, [String]) -> [ResultTextLine]) throws -> Reading {
         var lines = panel, passes: [Pass] = []
         let titles = lines.filter(inTitleZone)
         let floor = GameLanguage.english.confidence.title
         if titles.isEmpty || (titles.count == 1 && titles[0].confidence < floor) {
+            var observed: [[ResultTextLine]] = []
             let recovered = try GearDropScreenReader().recoverTitle(bounds: bounds, sourceTime: 1, memory: memory,
-                                                                    passes: retries ? nil : 1) { languages in
-                passes.append(Pass(crop: .panel, languages: languages))
-                let read = script(.panel, languages)
-                guard !retries, GearDropScreenReader.needsTitleFallback(read, bounds: bounds) else { return read }
+                                                                    passes: retries ? nil : 1,
+                                                                    observed: &observed) { languages in
                 passes.append(Pass(crop: .zone, languages: languages))
                 return script(.zone, languages)
             }
+            lines.removeAll { titles.contains($0) }
             if !recovered.isEmpty {
-                lines.removeAll { titles.contains($0) }
                 lines += recovered
+            } else if allowsUnconfidentTitle,
+                      let fallback = GearDropScreenReader.unconfidentTitleFallback(in: [titles] + observed,
+                                                                                   text: GameText(.english)) {
+                lines.append(fallback)
             }
         }
         let parser = GearDropTextParser()

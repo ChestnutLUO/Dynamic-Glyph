@@ -12,6 +12,10 @@ struct LiveGlyphUpdate: Sendable {
     let snapshot: GlyphDisplaySnapshot
     /// Nil unless session logs are kept: without them none of it is gathered.
     let diagnostics: RecognitionDiagnostics?
+    /// Arrival uptime of the last frame that showed a sign of a hack under
+    /// way or about to start, nil before the first. Unlike the snapshot's
+    /// phase, the signs do not need the game's header.
+    let hackSignUptime: Double?
 }
 
 /// What the Diagnostics page shows. The sequence display reads the snapshot,
@@ -32,6 +36,24 @@ struct RecognitionDiagnostics: Sendable {
     let headerSummary: String
     let counters: CaptureCounters
     let lastFacts: FrameFacts
+}
+
+/// The countdowns the game has stated this session, for a step that shows
+/// them: each known by its end time on the frames' clock. `asOf` is the frame
+/// they were last brought up to date on, and `asOfUptime` when that frame
+/// arrived on the uptime clock, to place the end times on a wall clock.
+struct HackCountdownState: Sendable, Equatable {
+    let countdowns: [HackCountdown]
+    let revision: Int
+    let asOf: Double
+    let asOfUptime: Double
+
+    static let empty = HackCountdownState(countdowns: [], revision: 0, asOf: 0, asOfUptime: 0)
+
+    /// The countdown that ends first after `time`, on the frames' clock.
+    func next(at time: Double) -> HackCountdown? { countdowns.first { $0.endTime > time } }
+    /// How many are running at `time`.
+    func running(at time: Double) -> Int { countdowns.filter { $0.endTime > time }.count }
 }
 
 /// What the presentation tracker did on one analyzed frame, for the
@@ -97,7 +119,17 @@ final class LiveGlyphOutput: @unchecked Sendable {
     /// The `resultSettle` cut: a result read due on a complete, still result
     /// panel is answered with the last read (`resultLimiter`).
     private let resultSettle: Bool
+    /// The `resultStageGate` cut: gates redundant result-panel Vision OCR
+    /// during pre-reveal, intermediate hexagon animation, and settled complete
+    /// frames (`ResultStageGate`).
+    private let resultStageGate: Bool
+    /// The `lazyPortalLevel` cut: a portal screen is never offered to the
+    /// text lane and is no activity for the pace. With gear reading,
+    /// `portalKeeper` keeps pictures of it, read for the hack that follows
+    /// when the lane has nothing else to do; without, it is not looked for.
+    private let lazyPortalLevel: Bool
     private let context = CIContext(options: [.useSoftwareRenderer: false])
+    private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
     /// The Power section's counters: measurement only, kept whether or not
     /// logs are, so they show the cost of a session without them. The
     /// recording benchmark passes its own.
@@ -134,6 +166,8 @@ final class LiveGlyphOutput: @unchecked Sendable {
     /// Off when capture only reads gear: no shape list, no phase, no result.
     let assistsGlyphs: Bool
     private let deliverGear: @Sendable (HackGearAttachment) -> Void
+    /// A hack's portal level that follows its gear (`lazyPortalLevel`).
+    private let deliverGearLevel: @Sendable (HackGearLevelUpdate) -> Void
     /// Groups no Glyph hack claimed, with at least one row read.
     private let deliverDrop: @Sendable (GearDrop) -> Void
     private let gearFile: FileHandle?
@@ -184,11 +218,48 @@ final class LiveGlyphOutput: @unchecked Sendable {
     /// Fed only with `resultSettle`, as `gearLimiter` is.
     private var resultLimiter = ResultSettleLimiter()
     private var resultSettleFrame: (time: Double, signature: StillSignature?, region: PanelRegion)?
+    /// Fed only with `lazyPortalLevel` and gear reading: pictures of the
+    /// portal screen on view, and the claims of hacks whose level is still to
+    /// be read from them.
+    private var portalKeeper = PortalPictureKeeper<PortalScreenPicture>()
+    private let portalPictures = PortalScreenReader()
+    /// A hack the keeper reads for: when it started, which its level is
+    /// claimed at.
+    private struct KeptClaim {
+        let startedAt: Double
+        /// When its gear went without the level, on the frames' clock; the
+        /// level then follows it (`HackGearLevelUpdate`).
+        var gearDeliveredAt: Double?
+    }
+    private var keptClaims: [Int: KeptClaim] = [:]
+    /// The keeper's read the lane is running.
+    private var pendingKeptRead: PortalPictureKeeper<PortalScreenPicture>.Read?
     private var portalScreens: [Int: PortalScreenEvidence] = [:]
     private var glyphCounts: [Int: Int] = [:]
+    /// The countdowns the game states: the portal cooldown banner and the
+    /// drone view's move timer, each read on any frame outside a
+    /// presentation or input. The drone timer is read whenever the drone
+    /// view's footer shows, hack or none, so a move made without a hack
+    /// gets its countdown too.
+    private let readsCountdowns: Bool
+    private var countdowns: any HackCountdownTracking
+    private var bannerWatch = CooldownBannerWatch()
+    private var droneViewWatch = DroneViewWatch()
+    private let deliverCountdowns: @Sendable (HackCountdownState) -> Void
+    /// The state last delivered, also for tests.
+    private(set) var countdownState = HackCountdownState.empty
+    /// `countdowns.jsonl`, made with the first reading: a session without
+    /// one keeps the folder it always had.
+    private let sessionDirectory: URL?
+    private var countdownFile: FileHandle?
+    /// The arrival uptime and analysis mode of each frame a countdown read
+    /// was taken from, by source time, until the read's row is logged.
+    private var countdownReadFrames: [Double: (uptime: Double, analysisMode: String)] = [:]
     /// Carried over idle frames, which show an unchanged screen.
     private var lastInputVisible = false
     private var lastGameProgressVisible = false
+    /// See `LiveGlyphUpdate.hackSignUptime`.
+    private var lastHackSignUptime: Double?
     /// Empty unless this session records the screen: for a bug report, for
     /// Photos, or both. Each encodes its own copy of the same frames.
     private let recorders: [DebugScreenRecorder]
@@ -207,6 +278,9 @@ final class LiveGlyphOutput: @unchecked Sendable {
     private let resultFile: FileHandle?
     private let resultWriter: ResultEvidenceWriter?
     private var resultSession: any ResultObserving
+    /// Whether the hack on screen is over, for every display: from its
+    /// completion screen or its result panel until the next hack.
+    private var hackEnd = HackEndWatch()
     private var resultEvidenceSchedule: any ResultEvidenceScheduling
     private var loggedResultRevision = -1
     private var previousResultRead: GameHeaderReader.ResultRead?
@@ -290,8 +364,8 @@ final class LiveGlyphOutput: @unchecked Sendable {
 
     /// A nil `table` reads gear only, whatever `readsResults` and `readsGear` say.
     /// `engine` runs the pixel steps; nil is the Swift arm on `table`. Of the
-    /// `cuts`, `lazyImage`, `planeGate`, `portalSettle`, `gearSettle` and `resultSettle` are applied here,
-    /// `headerStillSkip`, `gearLeanRead`, `gearLanguageSettle`,
+    /// `cuts`, `lazyImage`, `planeGate`, `portalSettle`, `gearSettle`, `resultSettle` and
+    /// `lazyPortalLevel` are applied here, `headerStillSkip`, `gearLeanRead`, `gearLanguageSettle`,
     /// `headerWindowMask` and `headerCoverSkip` by the header reader; the rest
     /// belong to the engine.
     /// `logic` is everything after the engine, made for this session from the
@@ -308,12 +382,18 @@ final class LiveGlyphOutput: @unchecked Sendable {
          // Test seams only: nil preserves the shipped header, portal and gear OCR operations and scheduling.
          headerOperation: GameHeaderReader.HeaderOperation? = nil,
          portalOperation: GameHeaderReader.PortalOperation? = nil,
+         keptPortalOperation: GameHeaderReader.KeptPortalOperation? = nil,
          gearReadingOperation: GameHeaderReader.GearReadingOperation? = nil,
+         countdownOperation: GameHeaderReader.CountdownOperation? = nil,
+         droneFooterOperation: GameHeaderReader.DroneFooterOperation? = nil,
+         readsCountdowns: Bool = true,
          trace: (@Sendable (LiveGlyphTrace) -> Void)? = nil,
          telemetry: @escaping @Sendable (FrameTelemetry) -> Void,
          deliverResult: @escaping @Sendable (HackResultSummary) -> Void,
          deliverGear: @escaping @Sendable (HackGearAttachment) -> Void = { _ in },
+         deliverGearLevel: @escaping @Sendable (HackGearLevelUpdate) -> Void = { _ in },
          deliverDrop: @escaping @Sendable (GearDrop) -> Void = { _ in },
+         deliverCountdowns: @escaping @Sendable (HackCountdownState) -> Void = { _ in },
          deliver: @escaping @Sendable (LiveGlyphUpdate) -> Void) throws {
         assistsGlyphs = table != nil
         self.engine = engine ?? SwiftFrameRecognitionEngine(table: table)
@@ -322,6 +402,8 @@ final class LiveGlyphOutput: @unchecked Sendable {
         portalSettle = cuts.contains(.portalSettle)
         gearSettle = cuts.contains(.gearSettle)
         resultSettle = cuts.contains(.resultSettle)
+        resultStageGate = cuts.contains(.resultStageGate)
+        lazyPortalLevel = cuts.contains(.lazyPortalLevel)
         self.power = power
         self.powerSaving = powerSaving
         self.meter = meter
@@ -343,9 +425,12 @@ final class LiveGlyphOutput: @unchecked Sendable {
             settlesGearLanguage: cuts.contains(.gearLanguageSettle),
             skipsStillHeaders: cuts.contains(.headerStillSkip),
             masksHeaderWindow: cuts.contains(.headerWindowMask),
-            skipsCoveredHeaders: cuts.contains(.headerCoverSkip)),
+            skipsCoveredHeaders: cuts.contains(.headerCoverSkip),
+            usesZeroVisionHeader: cuts.contains(.headerVisualCache),
+            usesResultStageGate: cuts.contains(.resultStageGate)),
             logic: logic, headerOperation: headerOperation, gearReadingOperation: gearReadingOperation,
-            portalOperation: portalOperation, meter: meter)
+            portalOperation: portalOperation, keptPortalOperation: keptPortalOperation,
+            countdownOperation: countdownOperation, droneFooterOperation: droneFooterOperation, meter: meter)
         predictor = logic.predictor
         self.sessionID = sessionID
         tracker = logic.tracker
@@ -353,12 +438,21 @@ final class LiveGlyphOutput: @unchecked Sendable {
         resultSession = logic.resultSession
         resultEvidenceSchedule = logic.resultEvidenceSchedule
         commands = logic.commandNoticeCapture
+        // `commandNoticeCache` applies only on the Swift logic arm; under C++
+        // logic `commands` is `CxxCommandNoticeCapture` and ignores the cut.
+        if logic.name == "swift", let capture = commands as? CommandNoticeCapture {
+            capture.usesSignatureCache = cuts.contains(.commandNoticeCache)
+        }
         commandScreen = logic.commandScreen
         commandContext = logic.commandContext
         gearTracker = logic.gearTracker
         gearSession = logic.gearSession
         gearEvidenceSchedule = logic.gearEvidenceSchedule
         portalObserver = logic.portalObserver
+        countdowns = logic.countdownTracker
+        self.readsCountdowns = readsCountdowns
+        self.deliverCountdowns = deliverCountdowns
+        sessionDirectory = directory
         pace = logic.pace
         commandWriter = directory.map(CommandEvidenceWriter.init(directory:))
         commandFile = try directory.map { try Self.makeFile($0.appendingPathComponent("commands.jsonl")) }
@@ -376,6 +470,7 @@ final class LiveGlyphOutput: @unchecked Sendable {
         let gear = !assistsGlyphs || (readsGear && readsResults)
         self.readsGear = gear
         self.deliverGear = deliverGear
+        self.deliverGearLevel = deliverGearLevel
         self.deliverDrop = deliverDrop
         gearDisplay = logic.gearDisplay
         gearFile = try directory.flatMap { gear ? try Self.makeFile($0.appendingPathComponent("gear-drops.jsonl")) : nil }
@@ -400,6 +495,9 @@ final class LiveGlyphOutput: @unchecked Sendable {
     var isReadingText: Bool { headerReader.isReading }
     /// The OCR lane's counts, for tests and diagnostics.
     var textReadMetrics: GameHeaderReader.Metrics { headerReader.snapshotMetrics() }
+    /// The portal pictures `lazyPortalLevel` holds, kept or claimed, for
+    /// tests; on the queue `process(_:)` runs on.
+    var keptPortalPictureCount: Int { portalKeeper.heldPictures.count }
 
     func close() {
         guard !closed else { return }
@@ -408,6 +506,7 @@ final class LiveGlyphOutput: @unchecked Sendable {
         // outstanding PNG writes instead of queueing behind them.
         for recorder in recorders { recorder.requestFinish(.sessionStopped) }
         consumeResult()
+        consumeKeptPortal()
         headerReader.invalidate()
         snapshotWriter?.finish()
         for recorder in recorders { recorder.waitForFinish() }
@@ -421,6 +520,7 @@ final class LiveGlyphOutput: @unchecked Sendable {
             if let group = gearTracker.finish(at: end, reason: "captureStopped") { closeGear(group) }
             gearSession.invalidate(at: end, reason: "captureStopped")
             drainGearEvents()
+            readKeptClaimsAtClose(at: end)
             gearWriter?.finish()
             try? gearFile?.synchronize()
             try? gearFile?.close()
@@ -437,6 +537,10 @@ final class LiveGlyphOutput: @unchecked Sendable {
         try? file?.close()
         try? trackingFile?.synchronize()
         try? trackingFile?.close()
+        // Reads that finished since the last frame; one still running is lost.
+        for record in headerReader.takeCountdown().records { logCountdownRead(record) }
+        try? countdownFile?.synchronize()
+        try? countdownFile?.close()
     }
 
     /// A hack, or one whose header went unreadable a moment ago.
@@ -569,9 +673,13 @@ final class LiveGlyphOutput: @unchecked Sendable {
             commandScreen.reset()
             commandContext.reset()
             resultLimiter.reset(); resultSettleFrame = nil
+            headerReader.resetResultStageGate()
             fitFreshnessIsCurrentEpoch = false
             sawActivity = false
             activityReasons = []
+            // End times on the old clock mean nothing on the new one.
+            countdowns.reset()
+            bannerWatch.reset(); droneViewWatch.reset()
         }
         var currentNotice = false
         lastPresentation = time
@@ -690,12 +798,16 @@ final class LiveGlyphOutput: @unchecked Sendable {
             // A portal's level is matched to the Glyph hack that follows,
             // when gear is read. With power saving the portal screen, which
             // comes before every hack, also keeps the full pace, so the hack's
-            // empty array is fitted before its first Glyph. A quiet screen
-            // shows no array: the search for one is skipped.
+            // empty array is fitted before its first Glyph; not with
+            // `lazyPortalLevel`, which leaves waking for the hack to the
+            // gate's screen switch. A quiet screen shows no array: the search
+            // for one is skipped.
             let request = FrameAnalysisRequest(assistsGlyphs: assistsGlyphs, searchesArray: !quiet,
                                                checksGear: readsGear,
-                                               checksPortal: assistsGlyphs && (readsGear || powerSaving),
-                                               readsStrip: assistsGlyphs)
+                                               checksPortal: assistsGlyphs
+                                                   && (readsGear || (powerSaving && !lazyPortalLevel)),
+                                               readsStrip: assistsGlyphs,
+                                               buildsTopBand: !lazyImage)
             do {
                 let analysis = try FramePlanes.withLocked(pixels) { planes in
                     try engine.analyze(FrameInput(planes: planes, time: time) { try self.render(pixels) },
@@ -761,14 +873,43 @@ final class LiveGlyphOutput: @unchecked Sendable {
             defer { meter.finish(metric, since: started) }
             return try? render(analysedPixels, region: rect)
         }
-        /// The frame as the lazy text lane takes it. A header read's rectangle
-        /// is cut from the frame when that is rendered already, exactly as the
-        /// read would crop it, so no frame is rendered twice; otherwise only
-        /// the rectangle is rendered.
-        let lazyFrame = GameHeaderReader.LazyFrame(width: facts.width, height: facts.height,
-                                                   whole: frameImage) { rect in
-            image.flatMap { $0.cropping(to: rect) } ?? regionImage(rect, timedAs: .headerRender)
+        /// The top band, decoded lazily from the capture planes at most once
+        /// per frame when the engine ran with `buildsTopBand == false`.
+        func frameTopBand() -> FrameTopBand? {
+            if let band { return band }
+            guard let analysedPixels else { return nil }
+            band = FramePlanes.withLocked(analysedPixels) { planes in
+                planes.flatMap { engine.topBand($0) }
+            }
+            return band
         }
+        /// A top-left rectangle from the CPU top band, avoiding a Core Image
+        /// GPU render when the capture planes can supply packed RGB directly.
+        func topBandImage(_ rect: CGRect, timedAs metric: PowerMetric) -> CGImage? {
+            guard let band = frameTopBand() else { return nil }
+            let integral = rect.integral
+            let x = Int(integral.minX), y = Int(integral.minY)
+            let w = Int(integral.width), h = Int(integral.height)
+            guard x == 0, w == band.image.width, w > 0, h > 0, y >= 0, y + h <= band.image.height else { return nil }
+            let started = meter.now()
+            defer { meter.finish(metric, since: started) }
+            let stride = w * 3
+            let slice = band.image.pixels[(y * stride)..<((y + h) * stride)]
+            guard let provider = CGDataProvider(data: Data(slice) as CFData) else { return nil }
+            return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: stride,
+                           space: Self.deviceRGB, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                           provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        }
+        /// The frame as the lazy text lane takes it. A header read's rectangle
+        /// is cut from the frame when that is rendered already, or wrapped
+        /// directly from `topBand` on CPU without waking Core Image / GPU;
+        /// otherwise only the rectangle is rendered.
+        let lazyFrame = GameHeaderReader.LazyFrame(width: facts.width, height: facts.height,
+                                                   whole: frameImage, region: { rect in
+            image.flatMap { $0.cropping(to: rect) }
+                ?? topBandImage(rect, timedAs: .headerRender)
+                ?? regionImage(rect, timedAs: .headerRender)
+        }, topBand: frameTopBand)
         samples += 1
         // Panel geometry keeps the pace until its reads have kept finding no
         // panel; an open group or a read panel keeps it regardless (`paceBusy`).
@@ -782,13 +923,14 @@ final class LiveGlyphOutput: @unchecked Sendable {
         // An idle frame repeats the screen the last analysed one showed, so it
         // keeps that frame's activity: it has no pixels to find any in.
         let freshPixels = facts.status != .idle
+        let portalActivity = portalCandidate && !lazyPortalLevel
         if freshPixels {
             gearPanelShown = gearActivity
-            sawActivity = gearActivity || portalCandidate || (readsResults && panelCandidate)
+            sawActivity = gearActivity || portalActivity || (readsResults && panelCandidate)
             activityReasons = []
             activityReasons.set(.gearPanel, gearActivity)
             activityReasons.set(.gearRejected, gearRejected)
-            activityReasons.set(.portalPanel, portalCandidate)
+            activityReasons.set(.portalPanel, portalActivity)
             activityReasons.set(.resultPanel, readsResults && panelCandidate)
         }
         if readsResults, powerSaving {
@@ -831,6 +973,7 @@ final class LiveGlyphOutput: @unchecked Sendable {
             headerReader.invalidateGear()
             portalObserver = makePortalObserver()
             portalLimiter.reset()
+            portalKeeper.reset()
             gearLimiter.reset(); gearSettleFrame = nil
             gearRejections = 0
             if let closed = gearTracker.loseContinuity(at: time) { closeGear(closed) }
@@ -847,6 +990,29 @@ final class LiveGlyphOutput: @unchecked Sendable {
         consumeResult()
         consumeGear()
         consumePortal()
+        consumeKeptPortal()
+        consumeCountdown()
+        if readsCountdowns {
+            countdowns.expire(at: time)
+            publishCountdowns(at: time, uptime: arrived)
+        }
+        let countdownRequest = readsCountdowns && hasAnalysis
+            ? nextCountdownRequest(at: time, width: facts.width, height: facts.height, pixels: analysedPixels,
+                                   image: image, panelShowing: gearBounds != nil) {
+                // The drone footer's label, rendered on its own when the
+                // frame is not rendered yet, as the footer probe does. Timed
+                // as part of the drone look, so `footerRender` stays the
+                // probe's.
+                let rect = DroneFooterProbe.textRect(width: facts.width, height: facts.height)
+                if lazyImage, image == nil {
+                    guard let analysedPixels else { return nil }
+                    return (try? render(analysedPixels, region: rect)).flatMap {
+                        try? DroneFooterProbe.textPixels(region: $0, frameWidth: facts.width, frameHeight: facts.height)
+                    }
+                }
+                return frameImage().flatMap { try? DroneFooterProbe.textPixels(in: $0) }
+            }
+            : nil
         // A fit that overlaps the regions the layout describes means this is
         // not the screen those fractions were measured on. A cached fit counts
         // as a current hack cue only while recently matched on an empty array.
@@ -878,8 +1044,21 @@ final class LiveGlyphOutput: @unchecked Sendable {
                 noteGearSubmission(submission, at: time, bounds: gearBounds, pixels: analysedPixels)
             } else {
                 if gearSettle { gearLimiter.reset() }
-                // The new-panel check needs the frames without a panel too.
-                headerReader.observeGearPanel(nil, at: time)
+                if let countdownRequest {
+                    // The submission makes the new-panel check for this frame.
+                    let submission = lazyImage
+                        ? headerReader.submit(lazyFrame, at: time, session: sessionID, readsHeader: false,
+                                              constrained: constrained, inHack: false, countdown: countdownRequest)
+                        : frameImage().map {
+                            headerReader.submit($0, at: time, session: sessionID, readsHeader: false,
+                                                constrained: constrained, inHack: false, countdown: countdownRequest)
+                        } ?? GameHeaderReader.Submission.none
+                    noteCountdownSubmission(submission, request: countdownRequest, at: time, uptime: arrived,
+                                            mode: decision.mode)
+                } else {
+                    // The new-panel check needs the frames without a panel too.
+                    headerReader.observeGearPanel(nil, at: time)
+                }
             }
         } else if hasAnalysis {
             // Current evidence can precede the tracker entering a hack. Bypass
@@ -895,33 +1074,54 @@ final class LiveGlyphOutput: @unchecked Sendable {
             let commandCapture = readsResults && tracker.state != .presenting && tracker.state != .input
                 ? commands : nil
             let readsHeader = !powerSaving || headerInterval != nil
-            let offersPortal = readsGear && portalCandidate && (!portalSettle || portalLimiter.wantsRead(at: time))
+            let offersPortal = readsGear && portalCandidate && !lazyPortalLevel
+                && (!portalSettle || portalLimiter.wantsRead(at: time))
             if readsGear, portalCandidate, !offersPortal { meter.count(.portalHeld) }
+            let resultStopped = resultStageGate && ResultStageGate.shouldStopReading(resultSession.tracker?.result)
+            let offersResult = panelCandidate && !resultStopped
+            if panelCandidate, resultStopped { headerReader.recordResultStageGateStop() }
             var reissues = gearSettleReissues(at: time, bounds: gearBounds, pixels: analysedPixels)
-            reissues.result = resultSettleReading(at: time, panelCandidate: panelCandidate, pixels: analysedPixels)
+            reissues.result = resultStopped ? nil : resultSettleReading(at: time, panelCandidate: panelCandidate, pixels: analysedPixels)
+            // A kept portal picture's read takes the lane's portal turn, ahead
+            // of a header-only read as a portal screen's read does without
+            // the cut, but only outside a hack and its signs, a result or gear
+            // panel, an open drop group and any command or countdown waiting.
+            // Hacks whose drops are still to come don't hold it back: with a
+            // few queued, it waited past the gear's hold and lost the level.
+            // The frame's own submission then finds the lane busy.
+            if lazyPortalLevel, readsGear, !inHack, !headerPriority, !requiresFreshHeader, !panelCandidate,
+               gearBounds == nil, !gearTracker.isObserving, commands.queue.isEmpty, countdownRequest == nil {
+                submitKeptPortal(at: time)
+            }
             var submission = GameHeaderReader.Submission.none
             if lazyImage {
                 // Rendered only if the lane takes this frame: see `GameHeaderReader`.
                 submission = headerReader.submit(lazyFrame, at: time, session: sessionID,
-                                    resultContext: resultSession.context, panelCandidate: panelCandidate,
+                                    resultContext: resultSession.context, panelCandidate: offersResult,
                                     keepResultImage: keepsDiagnostics, gearBounds: gearBounds,
                                     headerPriority: headerPriority, portalCandidate: offersPortal,
                                     commands: commandCapture, readsHeader: readsHeader, headerInterval: headerInterval,
                                     constrained: constrained, gearPanelSettled: gearTracker.currentPanelSettled,
                                     gearPanelUnconfirmed: gearPanelUnconfirmed, inHack: inHack,
-                                    requiresFreshHeader: requiresFreshHeader, topBand: band, reissues: reissues)
+                                    requiresFreshHeader: requiresFreshHeader, topBand: band, reissues: reissues,
+                                    countdown: countdownRequest)
             } else if let image = frameImage() {
                 submission = headerReader.submit(image, at: time, session: sessionID,
-                                    resultContext: resultSession.context, panelCandidate: panelCandidate,
+                                    resultContext: resultSession.context, panelCandidate: offersResult,
                                     keepResultImage: keepsDiagnostics, gearBounds: gearBounds,
                                     headerPriority: headerPriority, portalCandidate: offersPortal,
                                     commands: commandCapture, readsHeader: readsHeader, headerInterval: headerInterval,
                                     constrained: constrained, gearPanelSettled: gearTracker.currentPanelSettled,
                                     gearPanelUnconfirmed: gearPanelUnconfirmed, inHack: inHack,
-                                    requiresFreshHeader: requiresFreshHeader, topBand: band, reissues: reissues)
+                                    requiresFreshHeader: requiresFreshHeader, topBand: band, reissues: reissues,
+                                    countdown: countdownRequest)
             }
             noteGearSubmission(submission, at: time, bounds: gearBounds, pixels: analysedPixels)
             noteResultSubmission(submission, at: time, pixels: analysedPixels)
+            if let countdownRequest {
+                noteCountdownSubmission(submission, request: countdownRequest, at: time, uptime: arrived,
+                                        mode: decision.mode)
+            }
             let issued = headerReader.issuedReading(for: time, session: sessionID)
             header = issued?.reading
             headerReused = issued?.reused == true
@@ -1019,6 +1219,24 @@ final class LiveGlyphOutput: @unchecked Sendable {
                 }
             }
         }
+        // Signs that a hack is under way or about to start. They keep the
+        // portal pictures beyond the screen's last look, and the Island free
+        // of a long cooldown's question.
+        let hackSign = isInHack(at: time) || freshFit || slots != nil || countdown || currentNotice
+        if hackSign { lastHackSignUptime = arrived }
+        if readsGear, lazyPortalLevel, hasAnalysis {
+            if let portalFaction {
+                let signature = analysedPixels.flatMap(keptPortalSignature)
+                portalKeeper.portalLook(at: time, faction: portalFaction, signature: signature) {
+                    guard let picture = frameImage().flatMap({ portalPictures.picture(of: $0, sourceTime: time) })
+                    else { return nil }
+                    meter.count(.portalKept)
+                    return picture
+                }
+            } else {
+                portalKeeper.otherLook(at: time, hackSign: hackSign, bright: gateReading?.isCandidate == false)
+            }
+        }
         if readsGear { notePortal(events) }
         let previousComparison = resultSession.comparison
         if readsResults,
@@ -1039,10 +1257,11 @@ final class LiveGlyphOutput: @unchecked Sendable {
         logResult()
         if readsGear { observeGear(at: time, evidence: evidence, slots: slots, analyzed: hasAnalysis,
                                    gearBounds: gearBounds, resultPage: panelCandidate) }
+        if readsGear, lazyPortalLevel { settleKeptClaims(at: time) }
 
         let snapshot = makeSnapshot(observation: observation, arrivalUptime: arrived, sourceTime: time)
         guard keepsDiagnostics else {
-            deliver(LiveGlyphUpdate(snapshot: snapshot, diagnostics: nil))
+            deliver(LiveGlyphUpdate(snapshot: snapshot, diagnostics: nil, hackSignUptime: lastHackSignUptime))
             return
         }
 
@@ -1147,7 +1366,7 @@ final class LiveGlyphOutput: @unchecked Sendable {
                                   headerMetrics.completed, headerMetrics.droppedBusy,
                                   headerMetrics.lastLatencyMilliseconds)
                 + Self.stillSummary(headerMetrics, reused: headerReused),
-            counters: counters, lastFacts: lastFacts)))
+            counters: counters, lastFacts: lastFacts), hackSignUptime: lastHackSignUptime))
     }
 
     /// The header cuts' part of the Diagnostics page's header line: looks
@@ -1250,7 +1469,16 @@ final class LiveGlyphOutput: @unchecked Sendable {
                 String(format: "%d rings · RMS %.2f px", $0.matchedNodes.count, $0.rootMeanSquareError)
             } ?? "waiting for 11 clear rings",
             inputChecks: inputValidator?.results ?? [], inputCheckRevision: inputValidator?.revision ?? 0,
-            gear: readsGear ? gearDisplay.display : nil, gearRevision: gearDisplay.revision)
+            gear: readsGear ? gearDisplay.display : nil, gearRevision: gearDisplay.revision,
+            hackOver: hackEnd.isOver(state: tracker.state, session: sessionID, hackID: tracker.hackID,
+                                     resultPanelSeen: resultPanelSeen))
+    }
+
+    /// The result panel of the hack on screen has been read.
+    private var resultPanelSeen: Bool {
+        guard let result = resultSession.tracker?.result else { return false }
+        return result.context.sessionID == sessionID && result.context.hackID == tracker.hackID
+            && result.firstPanelTime != nil
     }
 
     // MARK: - Logs
@@ -1260,6 +1488,9 @@ final class LiveGlyphOutput: @unchecked Sendable {
         defer { if keepsDiagnostics { previousResultRead = read } }
         let before = resultSession.tracker?.result
         resultSession.accept(read.evidence)
+        if resultStageGate {
+            headerReader.noteResultTrackerState(resultSession.tracker?.result)
+        }
         if resultSettle, !read.reissued { noteResultRead(read.evidence) }
         guard keepsDiagnostics else { return }
         var readRow = read.evidence.diagnosticRow
@@ -1467,9 +1698,9 @@ final class LiveGlyphOutput: @unchecked Sendable {
         row["bothPanelsRead"] = attached.bothPanelsRead
         append(row, to: gearFile)
         if let hackID = attached.hackID {
-            deliverGear(HackGearAttachment(captureSessionID: sessionID.rawValue, hackID: hackID,
-                                           reading: .read(attached), pictures: pictures,
-                                           portalLevel: portalLevel(for: hackID), sessionFolder: folderName))
+            deliverWithPortalLevel(HackGearAttachment(captureSessionID: sessionID.rawValue, hackID: hackID,
+                                                      reading: .read(attached), pictures: pictures,
+                                                      sessionFolder: folderName))
         } else if attached.panels.contains(where: { !$0.entries.isEmpty }) {
             // A group with no row read has nothing to count: a cooldown or
             // out-of-range panel looks the same. It stays in the logs.
@@ -1491,15 +1722,212 @@ final class LiveGlyphOutput: @unchecked Sendable {
             let ended = ["waitTimeout", "frameGap", "queueLimit", "captureStopped"].contains(event.reason)
             if ended, let hackID = event.hackID {
                 gearDisplay.ended(hackID: hackID, at: event.time)
-                deliverGear(HackGearAttachment(captureSessionID: sessionID.rawValue, hackID: hackID,
-                                               reading: .notRead(reason: event.reason),
-                                               portalLevel: portalLevel(for: hackID), sessionFolder: folderName))
+                deliverWithPortalLevel(HackGearAttachment(captureSessionID: sessionID.rawValue, hackID: hackID,
+                                                          reading: .notRead(reason: event.reason),
+                                                          sessionFolder: folderName))
             }
         }
         loggedGearEvents = events.count
     }
 
     // MARK: - Portal level
+
+    /// The countdown read this frame offers the lane, if any: the drone timer
+    /// when the drone view watch asks for it, else a cooldown banner on view.
+    /// None in a presentation or input, when the header has the lane. A look
+    /// that has a drone read due keeps the full pace. An item panel on screen
+    /// covers the drone view, so the watch does not look then, as the footer
+    /// probe does not.
+    private func nextCountdownRequest(at time: Double, width: Int, height: Int, pixels: CVPixelBuffer?,
+                                      image: CGImage?, panelShowing: Bool,
+                                      footerPixels: () -> ColorImage?) -> GameHeaderReader.CountdownRequest? {
+        guard tracker.state != .presenting, tracker.state != .input else { return nil }
+        if let request = panelShowing ? nil : nextDroneRequest(at: time, width: width, height: height, pixels: pixels,
+                                                               footerPixels: footerPixels) {
+            return request
+        }
+        let started = meter.now()
+        let banner: CooldownBannerDetector.Banner?
+        if let pixels {
+            banner = FramePlanes.withLocked(pixels) { planes in planes.flatMap(CooldownBannerDetector.detect(planes:)) }
+        } else {
+            banner = image.flatMap { try? CooldownBannerDetector.detect(image: $0) }
+        }
+        meter.finish(.bannerCheck, since: started)
+        guard bannerWatch.wantsRead(present: banner != nil, at: time), let banner else { return nil }
+        return .init(kind: .portal, rect: banner.textRect(width: width))
+    }
+
+    /// The drone timer read this frame's look at the drone view asks for.
+    private func nextDroneRequest(at time: Double, width: Int, height: Int, pixels: CVPixelBuffer?,
+                                  footerPixels: () -> ColorImage?) -> GameHeaderReader.CountdownRequest? {
+        let started = meter.now()
+        let look = droneViewWatch.look(at: time, labelShown: { droneLabelShown(pixels: pixels, footerPixels) },
+                                       cells: { pixels.flatMap(droneTimerCells) })
+        meter.finish(.droneLook, since: started)
+        if look.wantsPace {
+            sawActivity = true
+            activityReasons.set(.droneView, true)
+        }
+        guard look.reads else { return nil }
+        return .init(kind: .drone, rect: DroneTimerProbe.textRect(width: width, height: height),
+                     footerRect: look.checksFooter ? DroneFooterProbe.textRect(width: width, height: height) : nil)
+    }
+
+    /// Whether the drone view's footer label may be on screen
+    /// (`DroneFooterProbe.showsLabel`). The planes' yellow comes first: every
+    /// label the probe sees passes it (`RegionGateTests`), and on any other
+    /// screen it ends the look before the label's region is rendered, so the
+    /// watch costs the screens without a drone view next to nothing.
+    private func droneLabelShown(pixels: CVPixelBuffer?, _ footerPixels: () -> ColorImage?) -> Bool {
+        if let pixels, !footerMayHoldCandidate(pixels) {
+            meter.count(.droneGated)
+            return false
+        }
+        return footerPixels().map(DroneFooterProbe.showsLabel) == true
+    }
+
+    /// The timer box's pink cells, read in the planes; nil when they cannot
+    /// be read.
+    private func droneTimerCells(_ pixels: CVPixelBuffer) -> UInt64? {
+        FramePlanes.withLocked(pixels) { planes in planes.flatMap(DroneTimerPlanes.pinkCells) }
+    }
+
+    private func noteCountdownSubmission(_ submission: GameHeaderReader.Submission,
+                                         request: GameHeaderReader.CountdownRequest, at time: Double,
+                                         uptime: Double, mode: AnalysisRateController.Mode) {
+        guard submission == .read(.countdown) else { return }
+        if request.kind == .drone {
+            droneViewWatch.didSubmit(at: time, checksFooter: request.footerRect != nil)
+        } else {
+            bannerWatch.didSubmit(at: time)
+        }
+        if keepsDiagnostics { countdownReadFrames[time] = (uptime, mode.rawValue) }
+    }
+
+    /// A finished countdown read: two agreeing reads make a reading, which is
+    /// logged as its kind, seconds and source time, and may start a countdown.
+    /// Every read is logged first, whatever it gave.
+    private func consumeCountdown() {
+        let taken = headerReader.takeCountdown()
+        for record in taken.records { logCountdownRead(record) }
+        guard let read = taken.read else { return }
+        if read.kind == .drone {
+            consumeDroneTimer(read)
+            return
+        }
+        switch read.outcome {
+        case .seconds(let seconds, _):
+            acceptBannerRead(CountdownRead(kind: read.kind, seconds: seconds, sourceTime: read.sourceTime))
+        case .burnout(let seconds, _):
+            acceptBannerRead(CountdownRead(kind: .burnout, seconds: seconds, sourceTime: read.sourceTime))
+        case .otherText:
+            bannerWatch.didReadOtherText()
+        case .nothing:
+            bannerWatch.didRead(seconds: nil, confirms: false)
+        case .textWithDigits(let text):
+            bannerWatch.didReadTextWithDigits(text)
+        case .ready:
+            break
+        }
+    }
+
+    /// A banner's cooldown or burnout: to the tracker, and the watch hears
+    /// whether it made a reading.
+    private func acceptBannerRead(_ read: CountdownRead) {
+        let accepted = countdowns.accept(read)
+        bannerWatch.didRead(seconds: read.seconds, confirms: accepted != nil)
+        if let accepted { logReading(accepted) }
+    }
+
+    /// A drone timer read: a countdown goes to the tracker, and settles the
+    /// drone view when it made a reading or agrees with the drone countdown
+    /// already running; `0:00` and reads without a value are told to the
+    /// watch, as is a footer that is not the drone view's.
+    private func consumeDroneTimer(_ read: GameHeaderReader.CountdownTextRead) {
+        guard read.footer != false else {
+            droneViewWatch.didRead(.noValue, footer: false, sourceTime: read.sourceTime)
+            return
+        }
+        switch read.outcome {
+        case .seconds(let seconds, _):
+            let timer = CountdownRead(kind: .drone, seconds: seconds, sourceTime: read.sourceTime)
+            let accepted = countdowns.accept(timer)
+            let settles = accepted != nil || countdowns.runsDrone(endingWith: timer)
+            droneViewWatch.didRead(.countdown(settles: settles), footer: read.footer, sourceTime: read.sourceTime)
+            if let accepted { logReading(accepted) }
+        case .ready:
+            droneViewWatch.didRead(.ready, footer: read.footer, sourceTime: read.sourceTime)
+        case .otherText, .nothing, .textWithDigits, .burnout:
+            droneViewWatch.didRead(.noValue, footer: read.footer, sourceTime: read.sourceTime)
+        }
+    }
+
+    private func logReading(_ reading: CountdownReading) {
+        var row: [String: Any] = ["kind": reading.kind.rawValue, "seconds": reading.seconds,
+                                  "sourceTime": reading.sourceTime]
+        if reading.isUnusual { row["unusual"] = true }
+        logCountdown(row)
+    }
+
+    /// Delivers the countdowns when they changed: a reading started one, or
+    /// one ended by `time`.
+    private func publishCountdowns(at time: Double, uptime: Double) {
+        guard countdowns.revision != countdownState.revision else { return }
+        countdownState = HackCountdownState(countdowns: countdowns.countdowns, revision: countdowns.revision,
+                                            asOf: time, asOfUptime: uptime)
+        deliverCountdowns(countdownState)
+    }
+
+    /// One countdown read's row, so the log shows what each read said even
+    /// when no two agreed: the crop's text lines only, nothing else from the
+    /// frame.
+    private func logCountdownRead(_ record: GameHeaderReader.CountdownReadRecord) {
+        guard keepsDiagnostics else { return }
+        let frame = countdownReadFrames.removeValue(forKey: record.sourceTime)
+        var row: [String: Any] = ["kind": "read", "watch": record.kind == .portal ? "banner" : "drone",
+                                  "sourceTime": record.sourceTime, "language": record.language.rawValue,
+                                  "stale": record.stale]
+        if let frame { row["uptime"] = frame.uptime; row["analysisMode"] = frame.analysisMode }
+        if let footer = record.footer { row["footer"] = footer ? "drone" : "other" }
+        let lines = { (lines: [GameHeaderReader.CountdownTextLine]) in
+            lines.map { ["text": $0.text, "confidence": $0.confidence] as [String: Any] }
+        }
+        if let result = record.result {
+            row["lines"] = lines(result.lines)
+            if let lettering = result.letteringLines { row["letteringLines"] = lines(lettering) }
+            switch result.outcome {
+            case .seconds(let seconds, _): row["outcome"] = "seconds"; row["seconds"] = seconds
+            case .burnout(let seconds, _): row["outcome"] = "burnout"; row["seconds"] = seconds
+            case .otherText: row["outcome"] = "otherText"
+            case .nothing: row["outcome"] = "nothing"
+            case .textWithDigits(let text): row["outcome"] = "textWithDigits"; row["text"] = text
+            case .ready: row["outcome"] = "ready"
+            }
+        } else {
+            row["outcome"] = "failed"; row["error"] = record.error ?? "unknown"
+        }
+        // Writing a row that is not JSON, such as one with a NaN confidence,
+        // raises an Objective-C exception, which Swift cannot catch.
+        guard JSONSerialization.isValidJSONObject(row) else {
+            writeError = "Evidence log: a countdown read's row is not JSON"
+            return
+        }
+        logCountdown(row)
+    }
+
+    private func logCountdown(_ row: [String: Any]) {
+        guard keepsDiagnostics, let sessionDirectory else { return }
+        if countdownFile == nil {
+            do {
+                countdownFile = try Self.makeFile(sessionDirectory.appendingPathComponent("countdowns.jsonl"))
+            } catch {
+                writeError = "Evidence log: \(error.localizedDescription)"
+                return
+            }
+        }
+        append(row, to: countdownFile)
+    }
 
     private func consumePortal() {
         guard readsGear, let screen = headerReader.takePortal() else { return }
@@ -1514,7 +1942,15 @@ final class LiveGlyphOutput: @unchecked Sendable {
     /// count is known once the input shows it.
     private func notePortal(_ events: [TrackingEvent]) {
         for event in events where event.kind == .hackStarted {
-            if let screen = portalObserver.claim(at: event.time) { portalScreens[event.hackID] = screen }
+            if lazyPortalLevel {
+                // Its pictures, read later; the keeper holds at most two
+                // claims, and `settleKeptClaims` forgets one it dropped.
+                if portalKeeper.claim(hackID: event.hackID, at: event.time) {
+                    keptClaims[event.hackID] = KeptClaim(startedAt: event.time)
+                }
+            } else if let screen = portalObserver.claim(at: event.time) {
+                portalScreens[event.hackID] = screen
+            }
             portalLimiter.reset()
         }
         if tracker.state == .input, tracker.hackID > 0, let count = tracker.expectedSlotCount, count > 0 {
@@ -1537,6 +1973,125 @@ final class LiveGlyphOutput: @unchecked Sendable {
             append(row, to: gearFile)
         }
         return estimate
+    }
+
+    /// A hack's gear, delivered now with its portal level; while
+    /// `lazyPortalLevel` still reads that level from the hack's pictures,
+    /// without it, and the level follows once read (`finishKeptClaim`).
+    private func deliverWithPortalLevel(_ attachment: HackGearAttachment) {
+        guard let claim = keptClaims[attachment.hackID] else {
+            var attachment = attachment
+            attachment.portalLevel = portalLevel(for: attachment.hackID)
+            deliverGear(attachment)
+            return
+        }
+        if claim.gearDeliveredAt == nil {
+            let time = lastPresentation.isFinite ? lastPresentation : 0
+            keptClaims[attachment.hackID]?.gearDeliveredAt = time
+            append(["schemaVersion": 1, "kind": "portalLevelAwaited", "hackID": attachment.hackID, "time": time],
+                   to: gearFile)
+            // Before the gear, so the results page knows its level is coming.
+            deliverGearLevel(HackGearLevelUpdate(captureSessionID: sessionID.rawValue, hackID: attachment.hackID,
+                                                 state: .awaited))
+        }
+        deliverGear(attachment)
+    }
+
+    /// The grids over the regions a kept picture holds, in the capture's
+    /// planes, for the keeper to tell a screen that holds still.
+    private func keptPortalSignature(_ pixels: CVPixelBuffer) -> [StillSignature]? {
+        FramePlanes.withLocked(pixels) { planes -> [StillSignature]? in
+            guard let planes else { return nil }
+            var signatures: [StillSignature] = []
+            for rect in PortalScreenReader.keptRects(width: planes.width, height: planes.height) {
+                let grid = PortalPictureKeeper<PortalScreenPicture>.grid(width: Int(rect.width), height: Int(rect.height))
+                guard let signature = StillSignature(planes: planes, left: Int(rect.minX), top: Int(rect.minY),
+                                                     width: Int(rect.width), height: Int(rect.height),
+                                                     columns: grid.columns, rows: grid.rows) else { return nil }
+                signatures.append(signature)
+            }
+            return signatures
+        }
+    }
+
+    /// Starts the keeper's next read on the lane, if any is due and the lane
+    /// takes it.
+    private func submitKeptPortal(at time: Double) {
+        guard pendingKeptRead == nil, let read = portalKeeper.nextRead(),
+              headerReader.submitKeptPortal(read.picture, at: time, constrained: constrained) else { return }
+        portalKeeper.started(read)
+        pendingKeptRead = read
+    }
+
+    /// The lane's kept read, once it has returned. One that no longer runs
+    /// and returned nothing was made stale, and counts as failed.
+    private func consumeKeptPortal() {
+        guard let read = pendingKeptRead else { return }
+        if let returned = headerReader.takeKeptPortal() {
+            pendingKeptRead = nil
+            noteKeptRead(read, evidence: returned.evidence)
+        } else if !headerReader.hasKeptPortalRead {
+            pendingKeptRead = nil
+            noteKeptRead(read, evidence: nil)
+        }
+    }
+
+    /// A kept picture's read, for its claim and the gear log.
+    private func noteKeptRead(_ read: PortalPictureKeeper<PortalScreenPicture>.Read, evidence: PortalScreenEvidence?) {
+        portalKeeper.finished(read, evidence: evidence)
+        var row: [String: Any] = evidence.flatMap { encodedRow($0) } ?? ["sourceTime": read.picture.sourceTime]
+        if evidence == nil { row["failed"] = true }
+        row["schemaVersion"] = 1; row["kind"] = "portalScreen"; row["keptFor"] = read.hackID
+        append(row, to: gearFile)
+    }
+
+    /// Claims whose reads are done, or that the keeper dropped, give their
+    /// hack its screen. Nothing waits on a claim: its hack's gear went on
+    /// without the level.
+    private func settleKeptClaims(at time: Double) {
+        for hackID in keptClaims.keys.sorted() {
+            if portalKeeper.isDone(hackID) {
+                finishKeptClaim(hackID, reads: portalKeeper.resolve(hackID) ?? [], at: time)
+            } else if !portalKeeper.hasClaim(hackID) {
+                finishKeptClaim(hackID, reads: [], at: time)
+            }
+        }
+    }
+
+    /// A claim's reads, combined as the lane's reads of a screen are
+    /// (`PortalLevelObserver` keeps the fullest), and claimed at the hack's
+    /// start, as `notePortal` claims without the cut. Gear still to come
+    /// takes the level then; gear already delivered gets it now, by the
+    /// same estimate, or learns that none came.
+    private func finishKeptClaim(_ hackID: Int, reads: [PortalScreenEvidence], at time: Double) {
+        guard let claim = keptClaims.removeValue(forKey: hackID) else { return }
+        var observer = makePortalObserver()
+        for read in reads { observer.accept(read) }
+        if let screen = observer.claim(at: claim.startedAt) { portalScreens[hackID] = screen }
+        guard let deliveredAt = claim.gearDeliveredAt else { return }
+        let level = portalLevel(for: hackID)
+        append(["schemaVersion": 1, "kind": "portalLevelLate", "hackID": hackID, "time": time,
+                "gearDeliveredAt": deliveredAt, "level": level != nil], to: gearFile)
+        deliverGearLevel(HackGearLevelUpdate(captureSessionID: sessionID.rawValue, hackID: hackID,
+                                             state: .read(level)))
+    }
+
+    /// At close every claim is read: its reads are made now, off the lane,
+    /// the one the lane was running among them. At most `maximumReads` for
+    /// each of `maximumClaims` claims.
+    private func readKeptClaimsAtClose(at time: Double) {
+        guard lazyPortalLevel else { return }
+        if let read = pendingKeptRead {
+            pendingKeptRead = nil
+            noteKeptRead(read, evidence: headerReader.readKeptPortalNow(read.picture))
+        }
+        while let read = portalKeeper.nextRead() {
+            portalKeeper.started(read)
+            noteKeptRead(read, evidence: headerReader.readKeptPortalNow(read.picture))
+        }
+        for hackID in keptClaims.keys.sorted() {
+            finishKeptClaim(hackID, reads: portalKeeper.resolve(hackID) ?? portalKeeper.abandon(hackID) ?? [], at: time)
+        }
     }
 
     /// A crop with its own pixels: a plain `cropping(to:)` would keep the

@@ -272,9 +272,17 @@ struct StatisticsSelection: Hashable, Sendable {
 /// result kept. Drops are the gear drops kept: a hack's gear reading, or a
 /// group of item panels no hack claimed. Items come from both, so a drop
 /// comparison needs both stores complete; each store is trimmed on its own,
-/// at 90 days or 1,000 records, so one reaching back says nothing about the
-/// other.
+/// at 90 days or 1,000 records unless the player turned a limit off, so one
+/// reaching back says nothing about the other.
 struct StatisticsHistory: Equatable, Sendable {
+    /// What the store keeps, and the newest records this iPhone already
+    /// removed by age or count: after a limit is turned off, the oldest day
+    /// kept may still be one a past trim cut into.
+    struct Keeping: Equatable, Sendable {
+        var retention = HackResultStore.Retention()
+        var trimmed = HackResultStore.Trim()
+    }
+
     struct Stream: Equatable, Sendable {
         /// The local day of the oldest record kept.
         let oldestDay: Date
@@ -316,17 +324,19 @@ struct StatisticsHistory: Equatable, Sendable {
     /// `keepsResults` off: only this run's results are here, so nothing
     /// before them can be assumed complete.
     init(records: [HackResultRecord], drops: [GearDropRecord], keepsResults: Bool,
-         retention: HackResultStore.Retention = HackResultStore.Retention(), now: Date,
-         calendar: Calendar = .current) {
-        let cutoffDay = calendar.startOfDay(for: now.addingTimeInterval(-retention.maximumAge))
-        func stream(_ dates: [Date], count: Int) -> Stream? {
+         keeping: Keeping = Keeping(), now: Date, calendar: Calendar = .current) {
+        let retention = keeping.retention
+        let cutoffDay = retention.maximumAge.map { calendar.startOfDay(for: now.addingTimeInterval(-$0)) }
+        func stream(_ dates: [Date], trimmedThrough: Date?) -> Stream? {
             guard let oldest = dates.min() else { return nil }
             let day = calendar.startOfDay(for: oldest)
+            let cut = cutoffDay.map { day <= $0 } == true
+                || trimmedThrough.map { day <= calendar.startOfDay(for: $0) } == true
             return Stream(oldestDay: day, oldest: oldest,
-                          mayBeTrimmed: !keepsResults || count >= retention.maximumCount || day <= cutoffDay)
+                          mayBeTrimmed: !keepsResults || retention.isFull(dates.count) || cut)
         }
-        let hackStream = stream(records.map(\.date), count: records.count)
-        let dropRecords = stream(drops.map(\.date), count: drops.count)
+        let hackStream = stream(records.map(\.date), trimmedThrough: keeping.trimmed.hacks)
+        let dropRecords = stream(drops.map(\.date), trimmedThrough: keeping.trimmed.drops)
         // A hack's gear is a drop: hacks with a reading, read or not.
         let gearDates = records.filter { $0.gear != nil }.map(\.date) + drops.map(\.date)
         var dropStream: Stream?

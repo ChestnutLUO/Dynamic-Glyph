@@ -154,11 +154,16 @@ struct gl_text_schedule {
     int gearMisses = 0;
     bool readsGearPanel = false;
     bool gearGeometryStayed = false;
+    int gearReadsOfPanel = 0;
     double lastPortalSubmission = -kInfinity;
     double lastHeaderSubmission = -kInfinity;
     static constexpr int maximumConfirmedMisses = 3;
     static constexpr double newPanelShift = 0.01;
     static constexpr double stillPanelTolerance = 0.003;
+    /* `GameTextSchedule.secondGearReadInterval`. */
+    static constexpr double secondGearReadInterval = 0.1;
+    /* The gear tracker's allowance on its `minimumSpan` (logic_gear.cpp). */
+    static constexpr double secondGearReadSlack = 1e-9;
     struct Bounds { double top; double bottom; };
     bool hasObservedGearBounds = false;
     Bounds observedGearBounds{};
@@ -219,6 +224,7 @@ struct gl_text_schedule {
         if (!(moved && gearMisses < 3)) return false;
         hasGearReadBounds = false;
         newGearPanel = true;
+        gearReadsOfPanel = 0;
         if (!(hasInFlight && inFlight.mode == GL_TEXT_SCHEDULE_MODE_GEAR && !hasCancelledGearRequest
               && !gearReadProtected && !previousPanelUnconfirmed)) {
             return false;
@@ -234,7 +240,7 @@ struct gl_text_schedule {
         lastSubmission = time; nextID += 1;
         const gl_text_schedule_request request{nextID, mode, time};
         if (wantsGear) {
-            lastGearSubmission = time; gearGeometryStayed = true;
+            lastGearSubmission = time; gearGeometryStayed = true; gearReadsOfPanel += 1;
             // The geometry this read starts on, if this frame's was observed.
             const bool observed = observedGearTime == time && hasObservedGearBounds;
             hasGearReadBounds = observed; gearReadBounds = observed ? observedGearBounds : Bounds{};
@@ -249,38 +255,46 @@ struct gl_text_schedule {
     }
 
     gl_text_schedule_take_status take(const gl_text_schedule_take_args &args, const gl_text_schedule_pace *gearPanelPace,
-                                      gl_text_schedule_request *out) {
+                                      bool countdownCandidate, gl_text_schedule_request *out) {
         pendingAdmission = false;
         const double time = args.time;
         if (!std::isfinite(time)) return GL_TEXT_SCHEDULE_TAKE_NONE;
         if (!args.panelCandidate || !args.resultEligible) {
             resultConfirmed = false; rejectedCandidate = false; confirmedMisses = 0;
         }
-        if (!args.gearCandidate) { gearGeometryStayed = false; readsGearPanel = false; }
+        if (!args.gearCandidate) { gearGeometryStayed = false; readsGearPanel = false; gearReadsOfPanel = 0; }
         if (hasInFlight) return GL_TEXT_SCHEDULE_TAKE_NONE;
         const bool wantsResult = args.resultEligible && args.panelCandidate && (resultConfirmed || !rejectedCandidate);
         if (!args.gearCandidate) gearMisses = 0;
         const bool gearBackedOff = gearMisses >= 3;
         const gl_text_schedule_pace *panelPace = args.gearCandidate && readsGearPanel ? gearPanelPace : nullptr;
         const bool firstOfNewPanel = args.gearCandidate && newGearPanel && !gearBackedOff;
+        const bool secondOfPanel = args.gearCandidate && readsGearPanel && gearReadsOfPanel == 1 && !gearBackedOff;
+        const double paceGearInterval = panelPace ? panelPace->gearInterval : args.gearInterval;
         const double gearSpacing = firstOfNewPanel ? 0
             : gearBackedOff ? std::max(1.0, args.gearInterval)
-            : panelPace ? panelPace->gearInterval : args.gearInterval;
+            : secondOfPanel ? std::min(secondGearReadInterval, paceGearInterval)
+            : paceGearInterval;
         const bool wantsGear = args.gearCandidate && !args.headerPriority && !wantsResult
-            && time - lastGearSubmission >= gearSpacing - 0.002;
+            && time - lastGearSubmission >= gearSpacing - (secondOfPanel ? secondGearReadSlack : 0.002);
         const bool wantsPortal = args.portalCandidate && !args.headerPriority && !wantsResult && !wantsGear
             && time - lastPortalSubmission >= 0.2 - 0.002;
+        const bool wantsCountdown = countdownCandidate && !args.headerPriority && !wantsResult && !wantsGear
+            && !wantsPortal && !args.commandCandidate;
         const bool headerWaitsForGear = args.gearCandidate && !args.headerPriority && !gearBackedOff;
         const bool headerDue = args.headerInterval.has
             ? (time < lastHeaderSubmission || time - lastHeaderSubmission >= args.headerInterval.value - 0.002)
             : true;
         if (!((args.readsHeader && headerDue && !headerWaitsForGear) || wantsResult || wantsGear || wantsPortal
-              || args.commandCandidate)) {
+              || args.commandCandidate || wantsCountdown)) {
             return GL_TEXT_SCHEDULE_TAKE_NONE;
         }
-        const double tolerance = wantsResult ? 0.002 : 0;
+        const double tolerance = wantsResult ? 0.002 : wantsGear && secondOfPanel ? secondGearReadSlack : 0;
         const double spacing = !wantsResult && wantsGear
-            ? (firstOfNewPanel ? 0 : panelPace ? panelPace->minimumInterval : args.minimumInterval)
+            ? (firstOfNewPanel ? 0
+               : secondOfPanel ? std::min(secondGearReadInterval,
+                                          panelPace ? panelPace->minimumInterval : args.minimumInterval)
+               : panelPace ? panelPace->minimumInterval : args.minimumInterval)
             : args.minimumInterval;
         if (!(time < lastSubmission || time - lastSubmission >= spacing - tolerance)) {
             return GL_TEXT_SCHEDULE_TAKE_NONE;
@@ -289,6 +303,7 @@ struct gl_text_schedule {
             : wantsGear ? GL_TEXT_SCHEDULE_MODE_GEAR
             : wantsPortal ? GL_TEXT_SCHEDULE_MODE_PORTAL
             : args.commandCandidate ? GL_TEXT_SCHEDULE_MODE_COMMAND
+            : wantsCountdown ? GL_TEXT_SCHEDULE_MODE_COUNTDOWN
             : GL_TEXT_SCHEDULE_MODE_HEADER;
         if (mode == GL_TEXT_SCHEDULE_MODE_HEADER) {
             // A header is neither gear nor portal, so admission needs only the time.
@@ -348,7 +363,7 @@ gl_text_schedule_take_status gl_text_schedule_take(gl_text_schedule *schedule,
                                                    const gl_text_schedule_take_args *args,
                                                    gl_text_schedule_request *out) {
     if (!schedule || !args) return GL_TEXT_SCHEDULE_TAKE_NONE;
-    return schedule->take(*args, nullptr, out);
+    return schedule->take(*args, nullptr, false, out);
 }
 
 gl_text_schedule_take_status gl_text_schedule_take_paced(gl_text_schedule *schedule,
@@ -356,7 +371,16 @@ gl_text_schedule_take_status gl_text_schedule_take_paced(gl_text_schedule *sched
                                                          const gl_text_schedule_pace *gearPanelPace,
                                                          gl_text_schedule_request *out) {
     if (!schedule || !args) return GL_TEXT_SCHEDULE_TAKE_NONE;
-    return schedule->take(*args, gearPanelPace, out);
+    return schedule->take(*args, gearPanelPace, false, out);
+}
+
+gl_text_schedule_take_status gl_text_schedule_take_countdown(gl_text_schedule *schedule,
+                                                             const gl_text_schedule_take_args *args,
+                                                             const gl_text_schedule_pace *gearPanelPace,
+                                                             bool countdownCandidate,
+                                                             gl_text_schedule_request *out) {
+    if (!schedule || !args) return GL_TEXT_SCHEDULE_TAKE_NONE;
+    return schedule->take(*args, gearPanelPace, countdownCandidate, out);
 }
 
 bool gl_text_schedule_admit(gl_text_schedule *schedule, bool admitted, gl_text_schedule_request *out) {

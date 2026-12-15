@@ -600,6 +600,96 @@ struct HeaderContentGateTests {
         #expect(reader.snapshotMetrics().failed == 2)
         #expect(reader.snapshotMetrics().headerSkippedUnchanged == 0)
     }
+
+    @Test("ResultStageGate wakes GameHeaderReader immediately when the final hexagon lights up 50 ms after a gated frame")
+    func resultStageGateFinalRevealWakeup() async throws {
+        func panel(hexagons: [ResultSlotAppearance], values: Bool) throws -> (image: CGImage, band: FrameTopBand) {
+            let w = 602, h = 1310
+            let ctx = try #require(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            ctx.setFillColor(red: 0.05, green: 0.06, blue: 0.08, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            let centers = [0.208, 0.5, 0.792].map { $0 * Double(w) }
+            let halfWidth = 0.088 * Double(w)
+            for (index, state) in hexagons.enumerated() where state != .unreadable {
+                ctx.setFillColor(red: 0.95, green: 0.80, blue: 0.15, alpha: 1)
+                for side in [-1.0, 1.0] {
+                    for step in 0..<16 {
+                        let t = Double(step) / 15.0
+                        let x = centers[index] + side * halfWidth * (1 - t)
+                        let topY = Double(h) * (0.127 + 0.027 * t)
+                        ctx.fill(CGRect(x: x - 4, y: Double(h) - topY - 4, width: 8, height: 8))
+                    }
+                }
+            }
+            ctx.setFillColor(red: 0.85, green: 0.90, blue: 0.92, alpha: 1)
+            ctx.fill(CGRect(x: 0.28 * Double(w), y: Double(h) * (1 - 0.345), width: 0.44 * Double(w), height: 14))
+            ctx.fill(CGRect(x: 0.28 * Double(w), y: Double(h) * (1 - 0.505), width: 0.44 * Double(w), height: 14))
+            if values {
+                ctx.fill(CGRect(x: 0.38 * Double(w), y: Double(h) * (1 - 0.425), width: 0.24 * Double(w), height: 22))
+                ctx.fill(CGRect(x: 0.38 * Double(w), y: Double(h) * (1 - 0.585), width: 0.24 * Double(w), height: 22))
+            }
+            let image = try #require(ctx.makeImage())
+            return (image, try ImageDecoder.topBand(image))
+        }
+
+        let blank = try panel(hexagons: [.unreadable, .unreadable, .unreadable], values: false)
+        let mid2 = try panel(hexagons: [.gold, .gold, .unreadable], values: true)
+        let final3 = try panel(hexagons: [.gold, .gold, .gold], values: true)
+        let context = ResultReadContext(sessionID: session, hackID: 4, glyphs: ["lie", "equal", "future"])
+        let visionTimes = ReadTimes()
+        let stageGate = ResultStageGate { image, ctx, time, _, _ in
+            visionTimes.append(time)
+            let apps = try ResultScreenReader().appearances(in: image, count: ctx.glyphs.count)
+            let finalLit = apps.last != .unreadable
+            return ResultFrameEvidence(context: ctx, sourceTime: time, panelPresent: true,
+                                       stageIndex: finalLit ? 2 : nil,
+                                       hackingBonus: finalLit ? 86 : nil,
+                                       speedBonus: finalLit ? 81 : nil,
+                                       appearances: apps, labelLanguage: .simplifiedChinese)
+        }
+        let reader = GameHeaderReader(configuration: .init(usesResultStageGate: true),
+                                      resultStageGate: stageGate)
+
+        // 1.00: first panel Vision read.
+        #expect(reader.submit(blank.image, at: 1.00, session: session, resultContext: context,
+                              panelCandidate: true, readsHeader: false, topBand: blank.band) == .read(.result))
+        try await finish(reader)
+        _ = reader.takeResult()
+
+        // 1.10: gated mid-reveal. 1.15: still unlit, stays held by 0.10 s cadence.
+        #expect(reader.submit(mid2.image, at: 1.10, session: session, resultContext: context,
+                              panelCandidate: true, readsHeader: false, topBand: mid2.band) == .read(.result))
+        try await finish(reader)
+        _ = reader.takeResult()
+        #expect(reader.submit(mid2.image, at: 1.15, session: session, resultContext: context,
+                              panelCandidate: true, readsHeader: false, topBand: mid2.band) == .none)
+
+        // 1.20: gated mid-reveal 50 ms before final reveal.
+        #expect(reader.submit(mid2.image, at: 1.20, session: session, resultContext: context,
+                              panelCandidate: true, readsHeader: false, topBand: mid2.band) == .read(.result))
+        try await finish(reader)
+        _ = reader.takeResult()
+
+        // 1.25: final hexagon lights up 50 ms later — must wake up immediately!
+        #expect(reader.submit(final3.image, at: 1.25, session: session, resultContext: context,
+                              panelCandidate: true, readsHeader: false, topBand: final3.band) == .read(.result))
+        try await finish(reader)
+        let firstFinal = try #require(reader.takeResult()?.evidence)
+        #expect(firstFinal.sourceTime == 1.25 && firstFinal.hackingBonus == 86 && firstFinal.speedBonus == 81)
+
+        // 1.30: 50 ms after a REAL Vision read — must stay held by 0.10 s cadence!
+        #expect(reader.submit(final3.image, at: 1.30, session: session, resultContext: context,
+                              panelCandidate: true, readsHeader: false, topBand: final3.band) == .none)
+
+        // 1.35: second final Vision read succeeds.
+        #expect(reader.submit(final3.image, at: 1.35, session: session, resultContext: context,
+                              panelCandidate: true, readsHeader: false, topBand: final3.band) == .read(.result))
+        try await finish(reader)
+        _ = reader.takeResult()
+        #expect(visionTimes.values == [1.00, 1.25, 1.35])
+    }
 }
 
 private final class TestBundleMarker: NSObject {}

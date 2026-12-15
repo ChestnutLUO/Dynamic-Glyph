@@ -41,8 +41,9 @@ enum PowerMetric: Int, CaseIterable {
     /// label the planes show without enough yellow, and a watched command
     /// band they show dark. Counts, not timers.
     case footerGated, bandGated
-    /// Analysed frames showing a portal screen whose read the `portalSettle`
-    /// cut withheld from the text lane, its levels having settled. A count,
+    /// Analysed frames showing a portal screen whose read was withheld from
+    /// the text lane: by the `portalSettle` cut, its levels having settled,
+    /// or by the `lazyPortalLevel` cut, which reads none on view. A count,
     /// not a timer: frames the lane would have been too busy to take count
     /// too, so it bounds the reads saved from above.
     case portalHeld
@@ -78,6 +79,20 @@ enum PowerMetric: Int, CaseIterable {
     /// looks skipped with no reading, and command reads' header requests.
     /// Counts, not timers.
     case headerCoveredInHack, headerCoveredOutside
+    /// The countdowns the game states, read on the text lane: the portal
+    /// cooldown banner and the drone timer (`CountdownTextReader`). Then the
+    /// banner's pixel check on an analysed frame (`CooldownBannerDetector`).
+    case cooldownBanner, droneTimer, bannerCheck
+    /// Pictures of a portal screen the `lazyPortalLevel` cut kept in place
+    /// of reading it (`PortalPictureKeeper`): the copies made, read later
+    /// only for a hack that follows. A count, not a timer; their reads are
+    /// `portalScreen` reads.
+    case portalKept
+    /// The drone view watch's looks (`DroneViewWatch`): the footer label's
+    /// pixel check, with its region's render, and the timer box's pink cells,
+    /// so `footerRender` stays the footer probe's. Then the looks the planes'
+    /// yellow ended before any render: a count, not a timer.
+    case droneLook, droneGated
 
     init(_ kind: TextReadKind) {
         switch kind {
@@ -89,6 +104,8 @@ enum PowerMetric: Int, CaseIterable {
         case .droneFooterFast: self = .droneFooterFast
         case .gearPanel: self = .gearPanel
         case .portalScreen: self = .portalScreen
+        case .cooldownBanner: self = .cooldownBanner
+        case .droneTimer: self = .droneTimer
         }
     }
 
@@ -96,25 +113,29 @@ enum PowerMetric: Int, CaseIterable {
     static let headerStill: [PowerMetric] = [.headerStillInHack, .headerStillOutside]
     static let headerMasked: [PowerMetric] = [.headerMaskedInHack, .headerMaskedOutside]
     static let headerCovered: [PowerMetric] = [.headerCoveredInHack, .headerCoveredOutside]
-    static let regionGate: [PowerMetric] = [.footerGated, .bandGated]
-    /// What the settle cuts held back from the text lane.
-    static let settled: [PowerMetric] = [.portalHeld, .gearHeld, .resultHeld]
+    static let regionGate: [PowerMetric] = [.footerGated, .bandGated, .droneGated]
+    /// What the settle cuts and `lazyPortalLevel` held back from the text
+    /// lane, and the pictures the latter kept in place of portal reads.
+    static let settled: [PowerMetric] = [.portalHeld, .portalKept, .gearHeld, .resultHeld]
     /// What the gear read cuts left out: passes, then reads kept in the
     /// confirmed language.
     static let gearSkipped: [PowerMetric] = [.gearRedRowSkipped, .gearEmptyCellSkipped, .gearQuantitySkipped,
                                              .gearLanguageSkipped]
     static let textReads: [PowerMetric] = [.headerFast, .headerAccurate, .resultPanel, .commandNotice,
                                            .droneFooterFast, .droneFooter, .gearPanel, .portalScreen]
+    /// Text reads listed only once they have run, so a session without the
+    /// game's countdowns reports as before.
+    static let countdownReads: [PowerMetric] = [.cooldownBanner, .droneTimer]
     static let steps: [PowerMetric] = [.frameWork, .conversion, .footerRender, .bandRender, .headerRender, .decode,
                                        .gearCheck, .portalCheck, .resultCheck, .gridHunt, .glyphRead, .slotStrip,
-                                       .commandBand, .footerProbe, .recordingOffer,
+                                       .commandBand, .footerProbe, .droneLook, .bannerCheck, .recordingOffer,
                                        .frameIntake, .skippedFrame, .displayUpdate, .liveActivity, .telemetryRow,
                                        .pipTick, .pipDraw]
     /// Timed work that never runs inside another timed run, so their times
     /// add up without counting anything twice: the rest of the CPU time is
     /// untimed. Text reads run on their own tasks; every other step runs
     /// inside one of these.
-    static let topLevel: [PowerMetric] = textReads + [.frameWork, .frameIntake, .skippedFrame, .displayUpdate,
+    static let topLevel: [PowerMetric] = textReads + countdownReads + [.frameWork, .frameIntake, .skippedFrame, .displayUpdate,
                                                       .telemetryRow, .pipTick]
 
     /// Raw labels, like the rest of the page: not localized.
@@ -175,6 +196,12 @@ enum PowerMetric: Int, CaseIterable {
         case .headerMaskedOutside: return "masked out"
         case .headerCoveredInHack: return "cover hack"
         case .headerCoveredOutside: return "cover out"
+        case .cooldownBanner: return "cooldown"
+        case .droneTimer: return "drone timer"
+        case .bannerCheck: return "banner chk"
+        case .portalKept: return "portal kept"
+        case .droneLook: return "drone look"
+        case .droneGated: return "drone gated"
         }
     }
 }
@@ -348,6 +375,8 @@ enum AnalysisGateReason: Int, CaseIterable, Sendable {
     case resultPanel, gearPanel, gearRejected, portalPanel, calibration, slots, timer, commandNotice
     case resultContext, gearGroup, gearObserver
     case commandWatch, command, presenting, input, interrupted
+    /// The drone view watch has a timer read due (`DroneViewWatch.Look.wantsPace`).
+    case droneView
 
     var label: String {
         switch self {
@@ -373,6 +402,7 @@ enum AnalysisGateReason: Int, CaseIterable, Sendable {
         case .presenting: return "phase glyph"
         case .input: return "phase input"
         case .interrupted: return "phase grace"
+        case .droneView: return "drone view"
         }
     }
 }
@@ -824,7 +854,8 @@ enum PowerReport {
         lines += workLines(s, perMinute: s.perMinute)
         // Text reads
         lines.append(row("text read", "n", "/min", "avg ms", "max ms"))
-        for metric in PowerMetric.textReads {
+        for metric in PowerMetric.textReads + PowerMetric.countdownReads
+            where !PowerMetric.countdownReads.contains(metric) || s.total(metric).count > 0 {
             let total = s.total(metric)
             lines.append(row(metric.label, "\(total.count)", rate(s.perMinute(metric)),
                              milliseconds(total.averageMilliseconds), milliseconds(total.maxMilliseconds)))
@@ -843,7 +874,8 @@ enum PowerReport {
         // Each read's and step's longest run, and when it ended, in session
         // time ("2:14" is 2 min 14 s after Start).
         lines.append(row("longest", "max ms", "at"))
-        for metric in PowerMetric.textReads + PowerMetric.steps where s.total(metric).count > 0 {
+        for metric in PowerMetric.textReads + PowerMetric.countdownReads + PowerMetric.steps
+            where s.total(metric).count > 0 {
             lines.append(row(metric.label, milliseconds(s.total(metric).maxMilliseconds), clock(s.maxAt(metric))))
         }
 

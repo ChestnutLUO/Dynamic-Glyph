@@ -88,7 +88,8 @@ struct ActivityChart: View {
                 }
                 .chartXScale(domain: hours)
                 .chartXAxis {
-                    AxisMarks(values: .stride(by: .hour, count: 6)) { _ in
+                    let hourStep = hours.upperBound.timeIntervalSince(hours.lowerBound) > 86_400 ? 12 : 6
+                    AxisMarks(values: .stride(by: .hour, count: hourStep)) { _ in
                         AxisGridLine()
                         AxisValueLabel(format: .dateTime.hour())
                     }

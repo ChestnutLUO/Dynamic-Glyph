@@ -47,7 +47,7 @@ struct HackGearSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
-            if !isDrop { PortalLevelLine(estimate: portalLevel) }
+            if !isDrop, portalLevel != nil { PortalLevelLine(estimate: portalLevel) }
             switch reading {
             case .read(let summary):
                 ForEach(summary.panels.indices, id: \.self) { index in
@@ -81,8 +81,6 @@ struct HackGearSection: View {
                 }
                 .buttonStyle(.borderless)
             }
-            Text("Read from the game's item panels. Details are in the session's logs.")
-                .font(.caption2).foregroundStyle(.secondary)
         }
         .closesForControlStart($showsPictures)
         .closesForControlStart($reporting)
@@ -118,10 +116,7 @@ struct HackGearSection: View {
         }
     }
 
-    /// Every panel shown read in full; a hack's gear also needs its Bonus panel.
-    private func isComplete(_ summary: GearDropSummary) -> Bool {
-        isDrop ? summary.panelsReadInFull : summary.bothPanelsRead && summary.unidentifiedQuantity == 0
-    }
+    private func isComplete(_ summary: GearDropSummary) -> Bool { summary.isComplete(asDrop: isDrop) }
 
     private var headline: String {
         guard case .read(let summary) = reading else {
@@ -180,18 +175,20 @@ struct HackGearSection: View {
                     if entry.levelState == .unreadable {
                         Text("level unread").font(.caption).foregroundStyle(.orange)
                     }
-                    if entry.multiplied == true {
-                        Text("multiplied", comment: "Hack card, one item: the game showed its quantity in red, as on the first hack of the day.")
-                            .font(.caption).foregroundStyle(.red)
-                    }
                 }
             } else {
                 Text("Unrecognized item").foregroundStyle(.orange)
             }
             Spacer()
             // Red, as the game prints a multiplied quantity.
-            Text(verbatim: "×\(entry.quantity)").monospacedDigit()
-                .foregroundStyle(entry.multiplied == true ? Color.red : .primary)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                if entry.multiplied == true {
+                    Text("multiplied", comment: "Hack card, one item: the game showed its quantity in red, as on the first hack of the day.")
+                        .font(.caption)
+                }
+                Text(verbatim: "×\(entry.quantity)").monospacedDigit()
+            }
+            .foregroundStyle(entry.multiplied == true ? Color.red : .primary)
         }
         .font(.callout)
         .accessibilityElement(children: .combine)

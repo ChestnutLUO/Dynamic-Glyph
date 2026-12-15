@@ -77,6 +77,16 @@ public struct StillSignature: Equatable, Sendable {
         return Double(sum) / Double(cells.count)
     }
 
+    /// The largest absolute difference between two cells, in grey levels;
+    /// nil when `meanDifference` is. A change confined to a few cells, such
+    /// as one label appearing, shows here at full strength.
+    public func maximumDifference(from other: StillSignature) -> Int? {
+        guard meanDifference(from: other) != nil else { return nil }
+        var largest = 0
+        for index in cells.indices { largest = max(largest, abs(Int(cells[index]) - Int(other.cells[index]))) }
+        return largest
+    }
+
     /// Within `tolerance` grey levels on average of `other`.
     public func isStill(comparedWith other: StillSignature, tolerance: Double) -> Bool {
         meanDifference(from: other).map { $0 <= tolerance } ?? false

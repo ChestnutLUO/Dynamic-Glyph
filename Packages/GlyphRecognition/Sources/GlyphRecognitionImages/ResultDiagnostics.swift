@@ -25,7 +25,7 @@ extension HackResult {
          "observedSpeedBonus": observedSpeedBonus ?? NSNull(),
          "finalHackingBonus": finalHackingBonus ?? NSNull(), "finalSpeedBonus": finalSpeedBonus ?? NSNull(),
          "outcomes": outcomes.map(\.rawValue), "closedAt": closedAt ?? NSNull(),
-         "closeReason": closeReason ?? NSNull()]
+         "closeReason": closeReason ?? NSNull(), "speedBonusContradiction": speedBonusContradiction]
     }
 }
 

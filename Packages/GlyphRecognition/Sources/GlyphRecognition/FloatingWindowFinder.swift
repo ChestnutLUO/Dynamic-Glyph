@@ -125,24 +125,45 @@ public enum FloatingWindowFinder {
         /// bright on both sides: its first step and its count of steps. The
         /// earliest wins a tie.
         func longestRun(_ y: Int) -> (start: Int, length: Int) {
-            var best = (start: 0, length: 0)
+            guard let base = rgb.baseAddress else { return (0, 0) }
+            let row = base + y * width * 3
+            var bestStart = 0
+            var bestLength = 0
             var start = 0
             var length = 0
-            var previousGrey = grey(0, y)
+            var prevR = Int(row[0])
+            var prevG = Int(row[1])
+            var prevB = Int(row[2])
+            var prevBright = (77 * prevR + 150 * prevG + 29 * prevB) >> 8 >= ringFloor
+            var offset = 3
             for x in 1..<width {
-                let currentGrey = grey(x, y)
-                var step = 0
-                for c in 0..<3 { step = max(step, abs(channel(x, y, c) - channel(x - 1, y, c))) }
-                if step <= smoothStep, currentGrey >= ringFloor, previousGrey >= ringFloor {
-                    if length == 0 { start = x - 1 }
-                    length += 1
-                    if length > best.length { best = (start, length) }
+                let r = Int(row[offset])
+                let g = Int(row[offset + 1])
+                let b = Int(row[offset + 2])
+                offset += 3
+                let bright = (77 * r + 150 * g + 29 * b) >> 8 >= ringFloor
+                if bright && prevBright {
+                    let dr = r - prevR
+                    let dg = g - prevG
+                    let db = b - prevB
+                    if dr >= -smoothStep && dr <= smoothStep
+                        && dg >= -smoothStep && dg <= smoothStep
+                        && db >= -smoothStep && db <= smoothStep {
+                        if length == 0 { start = x - 1 }
+                        length += 1
+                        if length > bestLength {
+                            bestStart = start
+                            bestLength = length
+                        }
+                    } else {
+                        length = 0
+                    }
                 } else {
                     length = 0
                 }
-                previousGrey = currentGrey
+                prevR = r; prevG = g; prevB = b; prevBright = bright
             }
-            return best
+            return (bestStart, bestLength)
         }
 
         /// The median of each channel over `count` pixels of row `y` from
@@ -289,12 +310,20 @@ public enum FloatingWindowFinder {
         /// The median grey of every second row of the rectangle; nil when it
         /// is empty.
         func interiorMedian(top: Int, bottom: Int, left: Int, right: Int) -> Double? {
-            guard top < bottom, left < right, top >= 0, bottom <= rows, left >= 0, right <= width else { return nil }
+            guard top < bottom, left < right, top >= 0, bottom <= rows, left >= 0, right <= width,
+                  let base = rgb.baseAddress else { return nil }
             var histogram = [Int](repeating: 0, count: 256)
             var count = 0
+            let rowStride = width * 3
             for y in stride(from: top, to: bottom, by: 2) {
-                for x in left..<right { histogram[grey(x, y)] += 1 }
-                count += right - left
+                var p = base + y * rowStride + left * 3
+                let span = right - left
+                for _ in 0..<span {
+                    let g = (77 * Int(p[0]) + 150 * Int(p[1]) + 29 * Int(p[2])) >> 8
+                    histogram[g] += 1
+                    p += 3
+                }
+                count += span
             }
             return Self.median(histogram, count: count)
         }

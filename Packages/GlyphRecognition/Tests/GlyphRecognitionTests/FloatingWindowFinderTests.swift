@@ -22,8 +22,10 @@ struct FloatingWindowFinderTests {
 
     /// The band: a dark, noisy game screen with header text in its rows,
     /// and the app's window at `window` showing the setup demo `elapsed`
-    /// seconds in, unless nil. `extra` draws more of the game on top.
-    static func band(window: CGRect? = headerWindow, elapsed: Double = 3.5,
+    /// seconds in, unless nil, with `countdown` in `style`. `extra` draws
+    /// more of the game on top.
+    static func band(window: CGRect? = headerWindow, elapsed: Double = 3.5, countdown: WindowCountdown? = nil,
+                     style: FloatingCountdownStyle = .standard,
                      extra: (CGContext) -> Void = { _ in }) throws -> FrameTopBand {
         let width = Self.width, rows = Self.bandRows
         var rgba = [UInt8](repeating: 255, count: width * rows * 4)
@@ -49,7 +51,7 @@ struct FloatingWindowFinderTests {
                 let demo = SetupDemo(table: nil)
                 let picture = try #require(GlyphDisplayRenderer(table: demo.table).image(
                     demo.snapshot(at: elapsed, uptime: 100), canvas: .standard, atUptime: 100,
-                    windowWidth: Double(window.width) / 2))
+                    windowWidth: Double(window.width) / 2, countdown: countdown, countdownStyle: style))
                 context.saveGState()
                 context.translateBy(x: 0, y: window.maxY + window.minY)
                 context.scaleBy(x: 1, y: -1)
@@ -67,15 +69,16 @@ struct FloatingWindowFinderTests {
                             frameHeight: Self.frameHeight)
     }
 
-    static func expectNear(_ found: FloatingWindowFinder.Window?, _ drawn: CGRect,
+    static func expectNear(_ found: FloatingWindowFinder.Window?, _ drawn: CGRect, _ label: String = "",
                            sourceLocation: SourceLocation = #_sourceLocation) {
         let expected = FloatingWindowFinder.Window(left: Int(drawn.minX), top: Int(drawn.minY),
                                                    right: Int(drawn.maxX), bottom: Int(drawn.maxY))
         guard let found else {
-            Issue.record("No window found at \(drawn)", sourceLocation: sourceLocation)
+            Issue.record("\(label): no window found at \(drawn)", sourceLocation: sourceLocation)
             return
         }
-        #expect(found.shift(from: expected) <= 2, "found \(found), drawn \(expected)", sourceLocation: sourceLocation)
+        #expect(found.shift(from: expected) <= 2, "\(label): found \(found), drawn \(expected)",
+                sourceLocation: sourceLocation)
     }
 
     @Test("The window over the header is found where it was drawn, whatever it shows")
@@ -90,6 +93,27 @@ struct FloatingWindowFinderTests {
         }
         let first = try #require(found.first)
         #expect(found.allSatisfy { $0.shift(from: first) <= 2 }, "Content changes do not move it: \(found)")
+    }
+
+    /// The border and the blocks are the window's top edge, in tones the
+    /// finder still follows; every style recolours the edge, the badge sits
+    /// inside it. The sweep includes the orange of the last ten seconds,
+    /// whose blue a capture's colour conversion stretches most. The narrower
+    /// window stands clear of the scene's header columns: one touching a side
+    /// lengthens the side by up to two rings when the edge is a light colour,
+    /// with or without a countdown.
+    @Test("The window is found in every countdown style, whatever the countdown shows",
+          arguments: FloatingCountdownStyle.allCases)
+    func countdownStyles(style: FloatingCountdownStyle) throws {
+        let narrower = CGRect(x: 110, y: 60, width: 400, height: 40)
+        for (name, countdown) in CountdownStyleWindowTests.sweep {
+            for elapsed in [0.5, 3.5, 7.5, 10.5, 11.5] {
+                let band = try Self.band(elapsed: elapsed, countdown: countdown, style: style)
+                Self.expectNear(FloatingWindowFinder.find(in: band), Self.headerWindow, "\(style) \(name) at \(elapsed)")
+                let small = try Self.band(window: narrower, elapsed: elapsed, countdown: countdown, style: style)
+                Self.expectNear(FloatingWindowFinder.find(in: small), narrower, "\(style) \(name) at \(elapsed), narrower")
+            }
+        }
     }
 
     @Test("A screen without the window has none")

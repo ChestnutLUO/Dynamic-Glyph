@@ -142,6 +142,9 @@ final class CaptureEngine: NSObject, ObservableObject {
     let pip = GlyphPiPController()
     let activity = GlyphActivityController()
     let recordingWarnings = RecordingLimitNotifications(sender: LocalRecordingNotifications())
+    /// The game's countdowns, to the floating window and the Live Activity,
+    /// which also carries the reminder.
+    let countdowns: HackCountdownPresenter
     private let controlCenter = ControlCenterReporter()
 
     private let preferences = AppPreferences()
@@ -168,6 +171,150 @@ final class CaptureEngine: NSObject, ObservableObject {
         }
     }
 
+    /// On by default. Shows the next hack countdown and alerts before a
+    /// portal's cooldown ends; applies at once. Reading goes on either way.
+    @Published var nextHackReminderEnabled = AppPreferences().showsNextHackReminder {
+        didSet {
+            preferences.showsNextHackReminder = nextHackReminderEnabled
+            countdowns.isEnabled = nextHackReminderEnabled
+        }
+    }
+
+    /// Seconds before a portal's cooldown ends that the reminder alerts.
+    @Published var nextHackReminderLead = AppPreferences().nextHackReminderLead {
+        didSet {
+            preferences.nextHackReminderLead = nextHackReminderLead
+            countdowns.lead = nextHackReminderLead
+        }
+    }
+
+    /// On by default. Whether the reminder alerts, which opens the Dynamic
+    /// Island with a sound; off, the countdown still shows.
+    @Published var nextHackReminderAlerts = AppPreferences().nextHackReminderAlerts {
+        didSet {
+            preferences.nextHackReminderAlerts = nextHackReminderAlerts
+            countdowns.alerts = nextHackReminderAlerts
+        }
+    }
+
+    /// Long-cooldown reminders, apart from the next hack reminder. Off by
+    /// default; Settings asks for notification permission as they are
+    /// turned on. Applies at once.
+    @Published var longCooldownRemindersEnabled = AppPreferences().remindsLongCooldowns {
+        didSet {
+            preferences.remindsLongCooldowns = longCooldownRemindersEnabled
+            applyLongCooldownSettings()
+        }
+    }
+
+    /// "When found": Always remind, Ask or Never.
+    @Published var longCooldownMode = AppPreferences().longCooldownMode {
+        didSet {
+            preferences.longCooldownMode = longCooldownMode
+            applyLongCooldownSettings()
+        }
+    }
+
+    /// Show long cooldowns, which applies only while their reminders are on.
+    @Published var showsLongCooldowns = AppPreferences().showsLongCooldowns {
+        didSet {
+            preferences.showsLongCooldowns = showsLongCooldowns
+            applyLongCooldownSettings()
+        }
+    }
+
+    /// "Remind by"; applies to reminders set afterwards.
+    @Published var longCooldownMethod = AppPreferences().longCooldownMethod {
+        didSet { preferences.longCooldownMethod = longCooldownMethod }
+    }
+
+    /// Long-cooldown notifications as Time Sensitive; applies to reminders
+    /// set afterwards.
+    @Published var longCooldownTimeSensitive = AppPreferences().longCooldownTimeSensitive {
+        didSet { preferences.longCooldownTimeSensitive = longCooldownTimeSensitive }
+    }
+
+    /// The long-cooldown notification's sound; applies to reminders set
+    /// afterwards.
+    @Published var longCooldownSound = AppPreferences().longCooldownSound {
+        didSet { preferences.longCooldownSound = longCooldownSound }
+    }
+
+    /// The long cooldowns' groups still to end, for the reminder list.
+    @Published private(set) var longCooldownClusters: [LongCooldownCluster] = []
+    /// What iOS allows, as last read (`refreshReminderPermissions`).
+    @Published private(set) var notificationPermission = ReminderScheduler.Permission.notAsked
+    @Published private(set) var alarmPermission = ReminderScheduler.Permission.notAsked
+    /// Reminders with the system that no group lists, as after a reinstall
+    /// of the app's data: shown so they can be cancelled.
+    @Published private(set) var orphanReminders: [ReminderScheduler.Pending] = []
+    /// Schedules long cooldowns' reminders with the system.
+    let reminders = ReminderScheduler()
+
+    func refreshReminderPermissions() async {
+        notificationPermission = await reminders.notificationPermission()
+        alarmPermission = reminders.alarmPermission()
+    }
+
+    /// Asked only from Settings, in the foreground.
+    func requestNotificationPermission() async {
+        notificationPermission = await reminders.requestNotificationPermission()
+    }
+
+    func requestAlarmPermission() async {
+        alarmPermission = await reminders.requestAlarmPermission()
+    }
+
+    /// The reminder list's `Remind me`.
+    func remindLongCooldown(_ id: String) async {
+        await countdowns.answer(id, remind: true)
+    }
+
+    /// The reminder list's Cancel: takes the reminder back from the system.
+    func cancelLongCooldownReminder(_ id: String) {
+        guard let cluster = longCooldownClusters.first(where: { $0.id == id }),
+              case .scheduled(let method, let requestID) = cluster.status else { return }
+        reminders.cancel(method: method, requestID: requestID)
+        countdowns.cancelled(id)
+        log("long cooldown reminder cancelled for \(id)")
+    }
+
+    func cancelOrphanReminder(_ pending: ReminderScheduler.Pending) {
+        reminders.cancel(method: pending.method, requestID: pending.requestID)
+        orphanReminders.removeAll { $0 == pending }
+    }
+
+    /// Reads what the system holds, as a reminder list or Home opens: ended
+    /// groups go first, so a reminder that went off is not taken for one
+    /// removed; then a listed reminder no longer there has none now, and one
+    /// the list does not know is an orphan.
+    func reconcileLongCooldownReminders() async {
+        countdowns.dropEnded()
+        let pending = await reminders.pending()
+        let held = Set(pending.map(\.requestID))
+        var listed: Set<String> = []
+        for cluster in countdowns.clusters {
+            guard case .scheduled(_, let requestID) = cluster.status else { continue }
+            listed.insert(requestID)
+            // One that ended while the system answered went off; it was not removed.
+            if !held.contains(requestID), cluster.firstEnd > Date() { countdowns.cancelled(cluster.id) }
+        }
+        orphanReminders = pending.filter { !listed.contains($0.requestID) }
+    }
+
+    private func applyLongCooldownSettings() {
+        countdowns.longCooldownMode = longCooldownRemindersEnabled ? longCooldownMode : nil
+        countdowns.showsLongCooldowns = longCooldownRemindersEnabled && showsLongCooldowns
+    }
+
+    /// How the floating window draws the countdown; applies at once.
+    @Published var floatingCountdownStyle = AppPreferences().floatingCountdownStyle {
+        didSet {
+            preferences.floatingCountdownStyle = floatingCountdownStyle
+            pip.updateCountdownStyle(floatingCountdownStyle)
+        }
+    }
+
     /// Off by default. Applies at once: the choice travels with the Island's
     /// content, so changing it sends an update.
     @Published var islandAnimationEnabled = AppPreferences().animatesIslandUpdates {
@@ -182,9 +329,10 @@ final class CaptureEngine: NSObject, ObservableObject {
     /// Picture in Picture renderer uses.
     private(set) var shapeTable: GlyphTable?
     private(set) var sequenceTable: SequenceTable?
-    /// Observed by the result pages directly; results change far less often
-    /// than the display, so they never wait for the interface throttle.
-    let results: HackResults = {
+    /// The process's one set of results and one open store. A shortcut's
+    /// export (`ExportGearRecordsIntent`) can run before any screen is up, or
+    /// with none; it reads these, so the store is never opened twice.
+    static let sharedResults: HackResults = {
         #if targetEnvironment(simulator)
         if ScreenshotDemo.isEnabled { return ScreenshotDemo.makeResults() }
         #endif
@@ -193,6 +341,9 @@ final class CaptureEngine: NSObject, ObservableObject {
         return HackResults(preferences: preferences, store: opened.store, storageError: opened.error,
                            reopen: HackResultStore.openPersistent(syncing:), widget: .shared)
     }()
+    /// Observed by the result pages directly; results change far less often
+    /// than the display, so they never wait for the interface throttle.
+    let results = CaptureEngine.sharedResults
     private let backend: CaptureBackend
     private var recognitionOutput: LiveGlyphOutput?
     private let recognitionQueue = DispatchQueue(label: "spikeB.recognition", qos: .userInitiated,
@@ -205,11 +356,19 @@ final class CaptureEngine: NSObject, ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
 
     private var evidence: EvidenceWriter?
+    /// The player has been told this session's log stopped; said once.
+    private var reportedSessionLogFailure = false
     private var recorder: DebugScreenRecorder?
     private var albumRecorder: DebugScreenRecorder?
     /// Progress from an earlier recording must not overwrite a newer one's.
     private var albumRecordingID = UUID()
     private var startUptime: Double = 0
+    /// Set while a long cooldown reminder's Open Ingress waits for the capture
+    /// it asked for, which then switches to the game.
+    private var ingressAfterStart = IngressAfterStart()
+    /// How long that switch waits for the app to be back in front from the
+    /// sharing sheet and for the floating window to be able to open.
+    private static let ingressAfterStartPatience: Duration = .seconds(5)
     /// Five refreshes a second is plenty for a diagnostic panel, and leaves the
     /// processor to recognition.
     private let interfacePublishInterval = 0.2
@@ -221,6 +380,13 @@ final class CaptureEngine: NSObject, ObservableObject {
                            acceptance: .provisionalOnly(reason: String(localized: "capture not started",
                                                                          comment: "Reason shown after 'Getting ready ·'.")))
         backend = Self.makeBackend()
+        let stored = AppPreferences()
+        countdowns = HackCountdownPresenter(
+            isEnabled: stored.showsNextHackReminder, lead: stored.nextHackReminderLead,
+            alerts: stored.nextHackReminderAlerts,
+            longCooldownMode: stored.remindsLongCooldowns ? stored.longCooldownMode : nil,
+            showsLongCooldowns: stored.remindsLongCooldowns && stored.showsLongCooldowns,
+            clusters: stored.longCooldownClusters)
         super.init()
         backend.delegate = self
         // A saved "off" from a system where the window was optional.
@@ -230,7 +396,37 @@ final class CaptureEngine: NSObject, ObservableObject {
         pip.onEvent = { [weak self] message in self?.log(message) }
         activity.onEvent = { [weak self] message in self?.log(message) }
         activity.animatesUpdates = islandAnimationEnabled
+        // Show on the Island's Countdown only applies only while the floating
+        // window is open: started, and not closed, failed or turned off.
+        pip.$isActive.combineLatest($pipEnabled)
+            .map { active, enabled in active && enabled }
+            .removeDuplicates()
+            .sink { [weak self] open in self?.activity.floatingWindowOpen = open }
+            .store(in: &cancellables)
         recordingWarnings.onEvent = { [weak self] message in self?.log(message) }
+        countdowns.onWindow = { [weak self] running, hourScale in
+            self?.pip.updateCountdowns(running, droneOnHourScale: hourScale)
+        }
+        countdowns.onActivity = { [weak self] countdown, long, alert in
+            self?.activity.updateCountdown(countdown, longCooldown: long, alert: alert)
+        }
+        countdowns.onWindowNotice = { [weak self] long in self?.pip.updateNotice(long?.windowNotice) }
+        countdowns.onEvent = { [weak self] message in self?.log(message) }
+        countdowns.scheduler = reminders
+        reminders.onEvent = { [weak self] message in self?.log(message) }
+        countdowns.onClustersChanged = { [weak self] clusters in
+            self?.preferences.longCooldownClusters = clusters
+            self?.longCooldownClusters = clusters
+        }
+        longCooldownClusters = countdowns.clusters
+        // A question can be asked only on a running Live Activity.
+        activity.$isRunning
+            .sink { [weak self] running in self?.countdowns.islandAvailable = running }
+            .store(in: &cancellables)
+        // The question's buttons run in this process, also in the background.
+        LongCooldownAnswerInbox.handler = { [weak self] id, remind in
+            await self?.countdowns.answer(id, remind: remind)
+        }
         controlCenter.start { [weak self] in
             Task { @MainActor in self?.stopFromControlCenter() }
         }
@@ -445,7 +641,9 @@ final class CaptureEngine: NSObject, ObservableObject {
 
     // MARK: - Picker
 
-    func presentPicker() {
+    /// Asks iOS for screen sharing. `thenOpenIngress`, from a long cooldown
+    /// reminder's Open Ingress, switches to the game once capture starts.
+    func presentPicker(thenOpenIngress: Bool = false) {
         guard !isCapturing, !isPreparing, !isStopping else { return }
         problem = nil
         guard backend.isAvailable else {
@@ -458,6 +656,7 @@ final class CaptureEngine: NSObject, ObservableObject {
         // The previous session's writer is closed; it must not receive this
         // session's notes whether or not a new one is opened.
         evidence = nil
+        reportedSessionLogFailure = false
         if sessionDiagnosticsEnabled {
             do {
                 let writer = try EvidenceWriter()
@@ -490,6 +689,10 @@ final class CaptureEngine: NSObject, ObservableObject {
                                                                          comment: "Reason shown after 'Getting ready ·'.")))
         isPreparing = true
         startUptime = ProcessInfo.processInfo.systemUptime
+        // Set only once the sheet is being asked for, and before a refusal
+        // can end the start: a start that never reached it leaves nothing set.
+        ingressAfterStart.askedForSharing(byReminder: thenOpenIngress)
+        if thenOpenIngress { log("start asked by a reminder: Ingress opens once capture runs") }
 
         // Establish a mixing policy before the capture service starts, because
         // a fresh session defaults to `soloAmbient`, which silences other audio
@@ -522,6 +725,7 @@ final class CaptureEngine: NSObject, ObservableObject {
     func stop() {
         guard !isStopping, isCapturing || backend.hasSession else { return }
         recordingWarnings.endAll()
+        countdowns.reset()
         let stoppingRecorder = recorder
         let stoppingAlbumRecorder = albumRecorder
         let output = recognitionOutput
@@ -530,6 +734,7 @@ final class CaptureEngine: NSObject, ObservableObject {
         isCapturing = false
         isPreparing = false
         isStopping = true
+        ingressAfterStart.ended()
         PowerMeter.shared.end()
         pip.stop()
         activity.stop()
@@ -581,6 +786,16 @@ final class CaptureEngine: NSObject, ObservableObject {
         // The display surfaces are not SwiftUI and take every snapshot.
         pip.update(update.snapshot)
         let activityStarted = meter.now()
+        // During a hack the countdowns tell the Live Activity nothing. As the
+        // hack ends, or the Island stops being busy, the activity first takes
+        // this frame, so the one update the countdowns then send, alert and
+        // all, shows the hack over and a long cooldown's question on the
+        // frame it was released for; the frame's own update after it
+        // changes nothing more.
+        activity.takeLatest(update.snapshot, table: shapeTable)
+        countdowns.setFrame(hackRunning: !update.snapshot.hackOver,
+                            busy: update.snapshot.keepsIslandBusy(atUptime: ProcessInfo.processInfo.systemUptime,
+                                                                  hackSignUptime: update.hackSignUptime))
         activity.update(update.snapshot, table: shapeTable)
         meter.finish(.liveActivity, since: activityStarted)
 
@@ -620,6 +835,7 @@ final class CaptureEngine: NSObject, ObservableObject {
         guard !isStopping else { return }
         controlCenter.captureEnded()
         recordingWarnings.endAll()
+        countdowns.reset()
         isStopping = true
         PowerMeter.shared.end()
         let output = recognitionOutput
@@ -628,6 +844,8 @@ final class CaptureEngine: NSObject, ObservableObject {
         sessionID = UUID()
         isPreparing = false
         isCapturing = false
+        // Also Cancel's: a closed sheet never sends a later Start to the game.
+        ingressAfterStart.ended()
         pip.stop()
         activity.stop()
         backend.reset()
@@ -797,7 +1015,8 @@ final class CaptureEngine: NSObject, ObservableObject {
         }
 
         let rect = facts.contentRect.map { String(format: "%.0fx%.0f", $0.width, $0.height) } ?? "-"
-        evidence?.appendRow([
+        guard let evidence else { return }
+        let written = evidence.appendRow([
             ISO8601DateFormatter().string(from: Date()),
             String(format: "%.3f", now),
             String(format: "%.3f", now - startUptime),
@@ -814,6 +1033,14 @@ final class CaptureEngine: NSObject, ObservableObject {
             String(format: "%.3f", Metrics.cpuSeconds()),
             pip.isActive ? "1" : "0"
         ])
+        if !written, !reportedSessionLogFailure, let failure = evidence.failure {
+            // Recognition does not depend on the log, so the session goes on.
+            reportedSessionLogFailure = true
+            log("session log stopped: \(failure.localizedDescription)")
+            status = "session log stopped: \(failure.localizedDescription)"
+            problem = String(localized: "Session logs stopped for this session: \(failure.localizedDescription). Recognition carries on.",
+                             comment: "Shown when a session's log files can no longer be written, for example because storage is full. The placeholder is the system's error message.")
+        }
     }
 }
 
@@ -873,6 +1100,8 @@ extension CaptureEngine: CaptureBackendDelegate {
         // by then and the iPhone's UTC offset at that moment.
         let mode: CaptureOrigin.Mode = table == nil ? .gearOnly : .glyphAssistance
         let origin: @Sendable () -> CaptureOrigin = { CaptureOrigin.current(mode: mode, languages: languages) }
+        // Countdowns are on this capture's frame clock: none carries over.
+        countdowns.reset()
         do {
             let output = try LiveGlyphOutput(
                 table: table, sequenceTable: sequenceTable, sessionID: captureSessionID,
@@ -908,10 +1137,22 @@ extension CaptureEngine: CaptureBackendDelegate {
                     attachment.origin = origin()
                     Task { @MainActor in results.receiveGear(attachment) }
                 },
+                // A portal level read after its hack's gear, sometimes after Stop.
+                deliverGearLevel: { [results] update in
+                    Task { @MainActor in results.receiveGearLevel(update) }
+                },
                 deliverDrop: { [results] drop in
                     var drop = drop
                     drop.origin = origin()
                     Task { @MainActor in results.receiveDrop(drop) }
+                },
+                // Placed on the wall clock on arrival, against the uptime
+                // the frame came in at, which the state carries.
+                deliverCountdowns: { [weak self] state in
+                    Task { @MainActor in
+                        guard let self, self.sessionID == runID else { return }
+                        self.countdowns.receive(state)
+                    }
                 }) { [weak self] update in
                     Task { @MainActor in
                         guard let self, self.sessionID == runID else { return }
@@ -953,6 +1194,33 @@ extension CaptureEngine: CaptureBackendDelegate {
         if liveActivityEnabled {
             activity.start(with: display, table: shapeTable)
         }
+        if ingressAfterStart.captureStarted() {
+            Task { await openIngressAfterStart() }
+        }
+    }
+
+    /// Switches to the game for the reminder that asked for this capture,
+    /// once the app is back in front from the sharing sheet and the floating
+    /// window, if on, can open by itself on leaving: on iOS 18-26 capture
+    /// runs behind the game only while that window is open. Past the
+    /// patience the switch goes ahead without the window, as Home's Open
+    /// Ingress would; with the app no longer in front it is dropped, since
+    /// the player has gone elsewhere.
+    private func openIngressAfterStart() async {
+        let session = sessionID
+        let deadline = ContinuousClock.now + Self.ingressAfterStartPatience
+        while sessionID == session, isCapturing, ContinuousClock.now < deadline, !isReadyToLeaveForIngress {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard sessionID == session, isCapturing, UIApplication.shared.applicationState == .active else {
+            log("reminder's Ingress not opened: capture ended or the app left")
+            return
+        }
+        await openIngress()
+    }
+
+    private var isReadyToLeaveForIngress: Bool {
+        UIApplication.shared.applicationState == .active && (!pipEnabled || !pip.isRunning || pip.isPossible)
     }
 
     func captureBackend(didFail failure: CaptureBackendFailure) {

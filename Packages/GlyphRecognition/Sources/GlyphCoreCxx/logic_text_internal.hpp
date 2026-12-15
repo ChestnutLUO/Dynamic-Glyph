@@ -106,9 +106,12 @@ public:
         std::vector<Text> messageFragments, effectSuffixes, effectPrefixes;
         std::vector<Entry> items;
         std::vector<Entry> leadingWords;
+        Text cooldownPrefix, cooldownSuffix;
+        Text burnoutPrefix, burnoutSuffix;
     };
 
-    GameTextMatcher(gc_language language, std::vector<Pack> packs, std::vector<Text> allBonusTitles);
+    GameTextMatcher(gc_language language, std::vector<Pack> packs, std::vector<Text> allBonusTitles,
+                    std::vector<Text> allBountyTitles = {});
 
     gc_language language() const { return language_; }
     /** The pack whose notice this is, or null; `notice` is set when found. */
@@ -123,11 +126,18 @@ public:
     const char *effect(const Scalars &text) const;
     /** The item, owned by this matcher, or null. */
     const std::string *item(const Scalars &name, bool clipped) const;
+    /** The pack whose cooldown message this is, or null; `seconds` is set
+     *  when found. */
+    const Pack *cooldown(const Scalars &text, int32_t &seconds) const;
+    /** The pack whose burnout message this is, or null; `seconds` is set
+     *  when found. */
+    const Pack *burnout(const Scalars &text, int32_t &seconds) const;
 
 private:
     gc_language language_;
     std::vector<Pack> packs_;
     std::vector<Text> otherBonusTitles_;
+    std::vector<Text> otherBountyTitles_;
 };
 
 /** `GameLanguage(rawValue:)`; false for a code no language has. */

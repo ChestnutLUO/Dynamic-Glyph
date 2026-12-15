@@ -16,12 +16,17 @@ final class EvidenceWriter {
     private var written = 0
     private var rows = 0
     private let maxImages = 200
+    /// The error of the first row that could not be written, such as a full
+    /// disk. Nothing more is written to the rows file after it: a session's
+    /// log must never end the session.
+    private(set) var failure: Error?
 
-    init() throws {
+    /// `parent` is where the session's folder is made: the app's Documents,
+    /// unless a test names another place.
+    init(in parent: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]) throws {
         let stamp = ISO8601DateFormatter().string(from: Date())
             .replacingOccurrences(of: ":", with: "-")
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        directory = docs.appendingPathComponent("spikeB-\(stamp)")
+        directory = parent.appendingPathComponent("spikeB-\(stamp)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let header = "wallClock,uptime,elapsed,frame,status,width,height,pixelFormat,"
@@ -30,21 +35,35 @@ final class EvidenceWriter {
         let url = directory.appendingPathComponent("frames.csv")
         FileManager.default.createFile(atPath: url.path, contents: Data(header.utf8))
         csv = try FileHandle(forWritingTo: url)
-        csv.seekToEndOfFile()
+        try csv.seekToEnd()
     }
 
-    func appendRow(_ fields: [String]) {
-        csv.write(Data((fields.joined(separator: ",") + "\n").utf8))
+    /// False when the row was not written: this one failed, or an earlier one
+    /// did. `FileHandle`'s older `write(_:)` raises an Objective-C exception on
+    /// a failed write, which Swift cannot catch and which ends the app; the
+    /// throwing calls report the same failure as an error.
+    @discardableResult
+    func appendRow(_ fields: [String]) -> Bool {
+        guard failure == nil else { return false }
+        do {
+            try csv.write(contentsOf: Data((fields.joined(separator: ",") + "\n").utf8))
+        } catch {
+            failure = error
+            try? csv.close()
+            return false
+        }
         rows += 1
         // A disk barrier on every 60 Hz frame competes with live recognition.
         if rows % 60 == 0 { try? csv.synchronize() }
+        return true
     }
 
     func note(_ text: String) {
         let url = directory.appendingPathComponent("events.log")
         let line = "\(ISO8601DateFormatter().string(from: Date()))  \(text)\n"
         if let handle = try? FileHandle(forWritingTo: url) {
-            handle.seekToEndOfFile(); handle.write(Data(line.utf8)); try? handle.close()
+            defer { try? handle.close() }
+            if (try? handle.seekToEnd()) != nil { try? handle.write(contentsOf: Data(line.utf8)) }
         } else {
             try? line.write(to: url, atomically: true, encoding: .utf8)
         }
@@ -63,12 +82,14 @@ final class EvidenceWriter {
               let data = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.7)
         else { return false }
         let url = directory.appendingPathComponent(String(format: "frame-%05d.jpg", index))
-        try? data.write(to: url)
+        guard (try? data.write(to: url)) != nil else { return false }
         written += 1
         return true
     }
 
     func close() {
+        // Already closed by the row that failed.
+        guard failure == nil else { return }
         try? csv.synchronize()
         try? csv.close()
     }

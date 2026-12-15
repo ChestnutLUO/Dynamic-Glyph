@@ -10,9 +10,20 @@ struct SessionReportsView: View {
     private let store = SessionReportStore()
     @State private var reports: [SessionReport] = []
     @State private var loadError: String?
+    @State private var confirmingDeleteAll = false
+
+    /// Every report but the running session's, which is still being written.
+    private var deletable: [SessionReport] { reports.filter { $0.name != activeFolder } }
 
     var body: some View {
         List {
+            if !deletable.isEmpty {
+                Section {
+                    Button("Delete all reports", role: .destructive) { confirmingDeleteAll = true }
+                } footer: {
+                    Text("Saved sessions use \(ByteCountFormatter.string(fromByteCount: deletable.reduce(0) { $0 + $1.byteCount }, countStyle: .file)) on this phone.")
+                }
+            }
             if let loadError {
                 Text(loadError).foregroundStyle(.orange)
             } else if reports.isEmpty {
@@ -43,6 +54,26 @@ struct SessionReportsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: reload)
         .refreshable { reload() }
+        .closesForControlStart($confirmingDeleteAll)
+        .confirmationDialog("Delete all reports?", isPresented: $confirmingDeleteAll, titleVisibility: .visible) {
+            Button("Delete all", role: .destructive) { deleteAll() }
+        } message: {
+            Text("The logs, screenshots and recordings of every saved session are removed from this phone. A session that is still running is kept.")
+        }
+    }
+
+    private func deleteAll() {
+        do {
+            let kept = try store.deleteAll(keeping: activeFolder)
+            reload()
+            if !kept.isEmpty {
+                loadError = String(localized: "Some reports couldn't be deleted.",
+                                   comment: "Shown after Delete all reports when a folder could not be removed.")
+            }
+        } catch {
+            loadError = String(localized: "Couldn't read the reports: \(error.localizedDescription)",
+                               comment: "The placeholder is the system's error message.")
+        }
     }
 
     private func reload() {

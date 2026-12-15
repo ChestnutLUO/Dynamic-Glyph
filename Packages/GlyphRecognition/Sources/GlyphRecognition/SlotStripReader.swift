@@ -72,8 +72,14 @@ public struct SlotStripReader: Sendable {
     public func read(_ band: FrameTopBand) -> Result<SlotStripReading, SlotStripRejection> {
         var cover: SlotStripWindowCover?
         var rowBelowEdgePossible = false
-        return read(band, belowOverlay: nil, windowEdge: nil, gatesEdgeSearch: true, findsCover: false,
-                    cover: &cover, rowBelowEdgePossible: &rowBelowEdgePossible)
+        var sawTopOverlay = false
+        let primary = read(band, belowOverlay: nil, windowEdge: nil, gatesEdgeSearch: true, findsCover: false,
+                           cover: &cover, rowBelowEdgePossible: &rowBelowEdgePossible, sawTopOverlay: &sawTopOverlay)
+        if case .failure(let rejection) = primary, shouldAttemptLowerChevron(rejection, sawTopOverlay: sawTopOverlay),
+           let fallback = lowerChevronReading(band) {
+            return .success(fallback)
+        }
+        return primary
     }
 
     /// The reading, and when it failed because our own floating window
@@ -88,9 +94,26 @@ public struct SlotStripReader: Sendable {
     func observe(_ band: FrameTopBand, gatesEdgeSearch: Bool) -> SlotStripObservation {
         var cover: SlotStripWindowCover?
         var rowBelowEdgePossible = false
-        let reading = read(band, belowOverlay: nil, windowEdge: nil, gatesEdgeSearch: gatesEdgeSearch,
-                           findsCover: true, cover: &cover, rowBelowEdgePossible: &rowBelowEdgePossible)
+        var sawTopOverlay = false
+        var reading = read(band, belowOverlay: nil, windowEdge: nil, gatesEdgeSearch: gatesEdgeSearch,
+                           findsCover: true, cover: &cover, rowBelowEdgePossible: &rowBelowEdgePossible,
+                           sawTopOverlay: &sawTopOverlay)
+        if case .failure(let rejection) = reading, shouldAttemptLowerChevron(rejection, sawTopOverlay: sawTopOverlay),
+           let fallback = lowerChevronReading(band) {
+            reading = .success(fallback)
+            cover = nil
+        }
         return SlotStripObservation(reading: reading, cover: cover)
+    }
+
+    /// Cheap gate before running `lowerChevronReading`: skip immediately when
+    /// the band is unavailable or when a clean full-band scan with no overlay
+    /// cut already proved zero marker columns exist (the vast majority of
+    /// non-hack map/portal frames).
+    private func shouldAttemptLowerChevron(_ rejection: SlotStripRejection, sawTopOverlay: Bool) -> Bool {
+        guard rejection != .bandUnavailable else { return false }
+        if rejection == .noMarkers && !sawTopOverlay { return false }
+        return true
     }
 
     /// `windowEdge`, set only with `belowOverlay`, is our own window's lower
@@ -100,13 +123,15 @@ public struct SlotStripReader: Sendable {
     /// otherwise it is left false.
     private func read(_ band: FrameTopBand, belowOverlay: Int?, windowEdge: [Int]?, gatesEdgeSearch: Bool,
                       findsCover: Bool, cover: inout SlotStripWindowCover?,
-                      rowBelowEdgePossible: inout Bool) -> Result<SlotStripReading, SlotStripRejection> {
+                      rowBelowEdgePossible: inout Bool, sawTopOverlay: inout Bool)
+        -> Result<SlotStripReading, SlotStripRejection> {
         let stripRows = band.rows(layout.slotStripTop, layout.slotStripBottom)
         guard !stripRows.isEmpty else { return .failure(.bandUnavailable) }
         let image = band.image
         let width = image.width
         let litRows = litRowsFromTop(band, in: stripRows)
         let firstVisibleRow = firstRowBelowBanner(litRowsFromTop: litRows, band: band)
+        if firstVisibleRow != nil { sawTopOverlay = true }
         // A banner reaching the bottom hides the strip; it does not establish
         // that the game's indicators disappeared.
         guard (firstVisibleRow ?? stripRows.lowerBound) < stripRows.upperBound else {
@@ -147,6 +172,7 @@ public struct SlotStripReader: Sendable {
         }
 
         if let lastCoveredRow {
+            sawTopOverlay = true
             // A thin PiP can end just inside the strip, leaving almost the
             // whole indicator row visible. Discard its border and shadow, then
             // require the ordinary full-height, count and geometry checks on
@@ -159,8 +185,10 @@ public struct SlotStripReader: Sendable {
             // window that is out of the way, on every screen without a strip.
             let endsAtStripTop = lastCoveredRow < stripRows.lowerBound + litRows
             var rowBelowEdgePossible = false
+            var ignoredOverlay = false
             switch read(band, belowOverlay: firstUncoveredRow, windowEdge: nil, gatesEdgeSearch: gatesEdgeSearch,
-                        findsCover: false, cover: &cover, rowBelowEdgePossible: &rowBelowEdgePossible) {
+                        findsCover: false, cover: &cover, rowBelowEdgePossible: &rowBelowEdgePossible,
+                        sawTopOverlay: &ignoredOverlay) {
             case .success(let reading): return .success(reading)
             case .failure(let rejection):
                 // Our own window's lower edge across the strip cuts every
@@ -176,7 +204,8 @@ public struct SlotStripReader: Sendable {
                    let windowEdge = windowLowerEdge(band, lastCoveredRow: lastCoveredRow),
                    case .success(let reading) = read(band, belowOverlay: firstUncoveredRow, windowEdge: windowEdge,
                                                      gatesEdgeSearch: gatesEdgeSearch, findsCover: false,
-                                                     cover: &cover, rowBelowEdgePossible: &unused) {
+                                                     cover: &cover, rowBelowEdgePossible: &unused,
+                                                     sawTopOverlay: &ignoredOverlay) {
                     return .success(reading)
                 }
                 return .failure(endsAtStripTop ? rejection : .coveredByOverlay)
@@ -305,6 +334,279 @@ public struct SlotStripReader: Sendable {
             markerCentersX: centers.map { $0 / Double(width) },
             hasInputTimerBar: hasTimerBar(band),
             isPartlyCovered: firstVisibleRow != nil || cutBelowWindow || windowEdge != nil))
+    }
+
+    /// Top-down fixed-grid lower-chevron fallback used only when the primary
+    /// full-strip read fails (for example when PiP system buttons, a shifted
+    /// overlay, a notification banner, or an edge tab pollutes the strip band).
+    ///
+    /// All geometry is derived from `layout` (`slotStripTop`, `slotStripBottom`,
+    /// `slotCenterPitch`) and regular pointed-top hexagon ratios (`tan 30°`).
+    /// A cheap per-slot pre-check (center dark + vertical-wall marker presence)
+    /// and interior-first / vertical-wall early exits reject non-hack frames
+    /// without running the 7-baseline contour sweep.
+    private func lowerChevronReading(_ band: FrameTopBand) -> SlotStripReading? {
+        let stripRows = band.rows(layout.slotStripTop, layout.slotStripBottom)
+        let image = band.image
+        let width = image.width
+        let bandHeight = image.height
+        let frameHeight = band.frameHeight
+        let stripSpan = layout.slotStripBottom - layout.slotStripTop
+        guard !stripRows.isEmpty, width >= 60, bandHeight > 0, frameHeight > 0,
+              stripSpan > 0, layout.slotCenterPitch > 0 else { return nil }
+
+        // Regular hexagon geometry derived from `GameUILayout`:
+        // - half-width = 0.40 * slotCenterPitch * width (0.064 * W at 0.16 pitch)
+        // - V-chevron drop = halfW * tan(30°); lower vertical wall = 0.80 * chevronDrop
+        // - bottom vertex baseline spans the lowest 1.5%..10% of the strip band
+        let halfW = layout.slotCenterPitch * 0.40 * Double(width)
+        let chevronDrop = halfW * 0.57735
+        let sideDrop = chevronDrop * 0.80
+        let radius = max(2, width / 160)
+        let halfPitch = layout.slotCenterPitch * 0.5
+        let yTipMin = (layout.slotStripBottom - 0.10 * stripSpan) * Double(frameHeight)
+        let yTipMax = (layout.slotStripBottom - 0.015 * stripSpan) * Double(frameHeight)
+        let shoulderOffset = layout.slotCenterPitch * 0.70
+
+        enum SlotKind { case none, violet, gold }
+        struct SlotEval {
+            let kind: SlotKind
+            let total: Int
+            let anyContour: Bool
+        }
+
+        func pixelAt(_ x: Int, _ y: Int) -> (UInt8, UInt8, UInt8) {
+            let cx = max(0, min(width - 1, x))
+            let cy = max(0, min(bandHeight - 1, y))
+            return image[cx, cy]
+        }
+
+        func probe(_ fx: Double, _ fy: Double) -> (Bool, Bool) {
+            var foundGold = false
+            var foundViolet = false
+            let ix = Int(fx.rounded())
+            let iy = Int(fy.rounded())
+            for dy in -radius...radius {
+                for dx in -radius...radius {
+                    let (r, g, b) = pixelAt(ix + dx, iy + dy)
+                    if Self.isGold(r, g, b) {
+                        foundGold = true
+                        if foundViolet { return (true, true) }
+                    } else if Self.isViolet(r, g, b) {
+                        foundViolet = true
+                        if foundGold { return (true, true) }
+                    }
+                }
+            }
+            return (foundGold, foundViolet)
+        }
+
+        // Fast pre-check at the middle baseline before any 7-step sweep:
+        // at least one of the 9 fixed slot positions must have a dark hollow
+        // center AND marker ink on both lower vertical walls. Rejects bright
+        // banners/maps in ~9 pixel reads and dark non-hack clutter in < 1 ms/100.
+        let yTipMid = (yTipMin + yTipMax) * 0.5
+        let yCornerMid = yTipMid - chevronDrop
+        let yWallA = yCornerMid - sideDrop * 0.35
+        let yWallB = yCornerMid
+        let yCenterMid = yCornerMid - sideDrop * 0.45
+        if Int((yCornerMid - sideDrop).rounded()) - radius >= 0 && Int(yTipMid.rounded()) + radius < bandHeight {
+            var anyCandidate = false
+            for idx in 0..<9 {
+                let cx = (0.5 + Double(idx - 4) * halfPitch) * Double(width)
+                let (cr, cg, cb) = pixelAt(Int(cx.rounded()), Int(yCenterMid.rounded()))
+                if Int(max(cr, max(cg, cb))) > 110 { continue }
+                let (laG, laV) = probe(cx - halfW, yWallA)
+                let (lbG, lbV) = (laG || laV) ? (false, false) : probe(cx - halfW, yWallB)
+                guard laG || laV || lbG || lbV else { continue }
+                let (raG, raV) = probe(cx + halfW, yWallA)
+                let (rbG, rbV) = (raG || raV) ? (false, false) : probe(cx + halfW, yWallB)
+                if raG || raV || rbG || rbV {
+                    anyCandidate = true
+                    break
+                }
+            }
+            guard anyCandidate else { return nil }
+        }
+
+        func evaluateSlot(cx: Double, yTip: Double, checkFlankOnly: Bool) -> SlotEval {
+            let yCorner = yTip - chevronDrop
+            let yMid = yCorner - sideDrop
+
+            // Hollow interior check FIRST (9 single-pixel reads): immediately
+            // eliminates solid banners, result-screen glyphs and bright maps
+            // without running contour probes when not evaluating a flank.
+            var maxHi = 0
+            var sumLuma = 0
+            for xf in [-0.32, 0.0, 0.32] {
+                for yf in [0.15, 0.55, 0.90] {
+                    let x = Int((cx + xf * halfW).rounded())
+                    let y = Int((yMid + yf * (yCorner - yMid) + (xf == 0.0 ? 0.25 * chevronDrop : 0.0)).rounded())
+                    let (r, g, b) = pixelAt(x, y)
+                    maxHi = max(maxHi, Int(max(r, max(g, b))))
+                    sumLuma += (77 * Int(r) + 150 * Int(g) + 29 * Int(b)) >> 8
+                }
+            }
+            let meanLuma = sumLuma / 9
+            let goldInteriorOK = meanLuma <= 65 && maxHi <= 95
+            let violetInteriorOK = meanLuma <= 35 && maxHi <= 60
+            if !checkFlankOnly && !goldInteriorOK {
+                return SlotEval(kind: .none, total: 0, anyContour: false)
+            }
+
+            var gSideL = 0, gSideR = 0, gDiagL = 0, gDiagR = 0
+            var vSideL = 0, vSideR = 0, vDiagL = 0, vDiagR = 0
+
+            for s in 0..<6 {
+                let y = yMid + (Double(s) / 5.0) * (yCorner - yMid)
+                let (gl, vl) = probe(cx - halfW, y)
+                if gl { gSideL += 1 }
+                if vl { vSideL += 1 }
+                let (gr, vr) = probe(cx + halfW, y)
+                if gr { gSideR += 1 }
+                if vr { vSideR += 1 }
+            }
+            // Early exit when neither gold nor violet has vertical-wall support.
+            let goldSidesOK = goldInteriorOK && gSideL >= 5 && gSideR >= 5
+            let violetSidesOK = violetInteriorOK && vSideL >= 5 && vSideR >= 5
+            if !checkFlankOnly && !goldSidesOK && !violetSidesOK {
+                return SlotEval(kind: .none, total: max(gSideL + gSideR, vSideL + vSideR), anyContour: false)
+            }
+
+            for s in 0..<12 {
+                let t = Double(s + 1) / 12.0
+                let y = yCorner + t * (yTip - yCorner)
+                let xOff = halfW * (1.0 - t)
+                let (gl, vl) = probe(cx - xOff, y)
+                if gl { gDiagL += 1 }
+                if vl { vDiagL += 1 }
+                let (gr, vr) = probe(cx + xOff, y)
+                if gr { gDiagR += 1 }
+                if vr { vDiagR += 1 }
+            }
+
+            let gTotal = gSideL + gSideR + gDiagL + gDiagR
+            let vTotal = vSideL + vSideR + vDiagL + vDiagR
+            let anyContour = max(gTotal, vTotal) >= 18
+
+            if goldSidesOK && gDiagL >= 9 && gDiagR >= 9 && gTotal >= 28 && gTotal > vTotal * 2 {
+                return SlotEval(kind: .gold, total: gTotal, anyContour: anyContour)
+            }
+            if violetSidesOK && vDiagL >= 9 && vDiagR >= 9 && vTotal >= 28 && vTotal > gTotal * 2 {
+                return SlotEval(kind: .violet, total: vTotal, anyContour: anyContour)
+            }
+            return SlotEval(kind: .none, total: max(gTotal, vTotal), anyContour: anyContour)
+        }
+
+        func gapIsDark(xFraction: Double, yTip: Double) -> Bool {
+            let yCorner = yTip - chevronDrop
+            let yMid = yCorner - sideDrop
+            let ix = Int((xFraction * Double(width)).rounded())
+            var dark = 0
+            for s in 0..<6 {
+                let y = Int((yMid + (Double(s) / 5.0) * (yCorner - yMid)).rounded())
+                let (r, g, b) = pixelAt(ix, y)
+                if max(r, max(g, b)) < 75 && !Self.isGold(r, g, b) && !Self.isViolet(r, g, b) {
+                    dark += 1
+                }
+            }
+            return dark >= 5
+        }
+
+        var matchedCountMask = 0
+        var bestSlotCount = 0
+        var bestHighlight: Int?
+        var bestScore = -1
+        let maxSlots = min(5, SequenceTable.maximumLength)
+
+        for step in 0...6 {
+            let yTip = yTipMin + (Double(step) / 6.0) * (yTipMax - yTipMin)
+            let yMid = yTip - chevronDrop - sideDrop
+            guard Int(yMid.rounded()) - radius >= 0, Int(yTip.rounded()) + radius < bandHeight else { continue }
+
+            var evals = [SlotEval](repeating: SlotEval(kind: .none, total: 0, anyContour: false), count: 9)
+            var evaluatedFull = [Bool](repeating: false, count: 9)
+            for idx in 0..<9 {
+                let k = idx - 4
+                let cx = (0.5 + Double(k) * halfPitch) * Double(width)
+                evals[idx] = evaluateSlot(cx: cx, yTip: yTip, checkFlankOnly: false)
+                if evals[idx].kind != .none { evaluatedFull[idx] = true }
+            }
+
+            func flankHasContour(_ k: Int) -> Bool {
+                guard k >= -4 && k <= 4 else { return false }
+                let idx = k + 4
+                if !evaluatedFull[idx] {
+                    let cx = (0.5 + Double(k) * halfPitch) * Double(width)
+                    evals[idx] = evaluateSlot(cx: cx, yTip: yTip, checkFlankOnly: true)
+                    evaluatedFull[idx] = true
+                }
+                return evals[idx].anyContour
+            }
+
+            for n in 1...maxSlots {
+                var goldIndex: Int?
+                var valid = true
+                var score = 0
+                let firstK = -(n - 1)
+                let lastK = n - 1
+                for i in 0..<n {
+                    let k = firstK + 2 * i
+                    let eval = evals[k + 4]
+                    if eval.kind == .none { valid = false; break }
+                    if eval.kind == .gold {
+                        if goldIndex != nil { valid = false; break }
+                        goldIndex = i
+                    }
+                    score += eval.total
+                }
+                if !valid { continue }
+                // Reject truncated rows if an adjacent outer slot also shows contour.
+                if flankHasContour(firstK - 2) || flankHasContour(lastK + 2) { continue }
+                // Reject ambiguous periodic clutter matching both odd and even parities.
+                let parity = (n - 1) & 1
+                var oppositeHit = false
+                for k in -4...4 where (abs(k) & 1) != parity {
+                    if evals[k + 4].kind != .none { oppositeHit = true; break }
+                }
+                if oppositeHit { continue }
+                // Require dark gaps between slots (or dark shoulders around a 1-slot row).
+                var gapsOK = true
+                if n == 1 {
+                    if !gapIsDark(xFraction: 0.5 - shoulderOffset, yTip: yTip)
+                        || !gapIsDark(xFraction: 0.5 + shoulderOffset, yTip: yTip) {
+                        gapsOK = false
+                    }
+                } else {
+                    for i in 0..<(n - 1) {
+                        let gapK = firstK + 2 * i + 1
+                        if !gapIsDark(xFraction: 0.5 + Double(gapK) * halfPitch, yTip: yTip) {
+                            gapsOK = false
+                            break
+                        }
+                    }
+                }
+                if !gapsOK { continue }
+
+                matchedCountMask |= (1 << n)
+                if score > bestScore {
+                    bestScore = score
+                    bestSlotCount = n
+                    bestHighlight = goldIndex
+                }
+            }
+        }
+
+        // Accept only when a unique slot count matched across vertical baselines.
+        guard bestSlotCount > 0, matchedCountMask.nonzeroBitCount == 1 else { return nil }
+        let firstK = -(bestSlotCount - 1)
+        let centers = (0..<bestSlotCount).map { 0.5 + Double(firstK + 2 * $0) * halfPitch }
+        return SlotStripReading(
+            slotCount: bestSlotCount,
+            highlightedIndex: bestHighlight,
+            markerCentersX: centers,
+            hasInputTimerBar: hasTimerBar(band),
+            isPartlyCovered: true)
     }
 
     /// How many rows at the top of the strip something bright hangs over.

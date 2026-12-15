@@ -425,6 +425,33 @@ struct HeaderStillSkipTests {
         #expect(lines.allSatisfy { $0.count <= 42 }, "\(lines.filter { $0.count > 42 })")
         #expect(PowerMetric.headerStill.allSatisfy { $0.label.count <= 11 && !PowerMetric.topLevel.contains($0) })
     }
+
+    @Test("Zero-Vision header skip holds header cadence without delaying a subsequent result read")
+    func zeroVisionHeaderDoesNotDelayResult() async throws {
+        // Blank dark frame: HeaderVisualSignature.inspect returns .empty synchronously.
+        let blank = try Self.frame(level: 10, text: 0)
+        let darkPixels = [UInt8](repeating: 10, count: blank.image.width * blank.band.image.height * 3)
+        let darkBand = FrameTopBand(
+            image: try ColorImage(width: blank.image.width, height: blank.band.image.height, pixels: darkPixels),
+            frameHeight: blank.image.height)
+        let context = ResultReadContext(sessionID: session, hackID: 1, glyphs: ["xm"])
+        let reader = GameHeaderReader(
+            configuration: .init(skipsStillHeaders: true, usesZeroVisionHeader: true),
+            resultOperation: { _, ctx, time in .init(context: ctx, sourceTime: time, panelPresent: true) })
+        // At t = 1.00, zero-Vision header resolves synchronously as .reissued(.header).
+        #expect(reader.submit(blank.image, at: 1.00, session: session, inHack: true,
+                              topBand: darkBand) == .reissued(.header))
+        #expect(reader.snapshotMetrics().headerFastSkipped == 1)
+        // 50 ms later (< 100 ms minimumInterval), a header-only look is held by cadence...
+        #expect(reader.submit(blank.image, at: 1.05, session: session, inHack: true,
+                              topBand: darkBand) == .none)
+        #expect(reader.snapshotMetrics().headerFastSkipped == 1)
+        // ...while a result read at that exact same 50 ms offset starts immediately.
+        #expect(reader.submit(blank.image, at: 1.05, session: session, resultContext: context,
+                              panelCandidate: true, inHack: true, topBand: darkBand) == .read(.result))
+        try await finish(reader)
+        #expect(reader.takeResult()?.evidence.sourceTime == 1.05)
+    }
 }
 
 /// Times a stub was called at, from any thread.

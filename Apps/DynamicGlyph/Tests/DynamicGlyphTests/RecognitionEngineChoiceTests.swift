@@ -22,14 +22,15 @@ struct RecognitionEngineChoiceTests {
         return (AppPreferences(defaults: defaults), defaults, suite)
     }
 
-    @Test("A fresh install runs the C++ engine with the Swift logic and exactly the seven measured cuts")
+    @Test("A fresh install runs the C++ engine with the Swift logic and the nine default cuts")
     func defaults() throws {
         let (preferences, defaults, suite) = try isolated()
         defer { defaults.removePersistentDomain(forName: suite) }
         #expect(preferences.recognitionEngine == .cpp)
         #expect(preferences.recognitionLogic == .swift)
         #expect(preferences.recognitionCuts == [.directPlanes, .lazyImage, .huntBand, .huntHalf, .planeGate,
-                                                .headerStillSkip, .gearLeanRead])
+                                                .headerStillSkip, .gearLeanRead, .headerVisualCache,
+                                                .commandNoticeCache])
         // The constants the Diagnostics pickers' `@AppStorage`, the Settings
         // choice and the benchmark take their defaults from.
         #expect(AppPreferences.defaultRecognitionEngine == preferences.recognitionEngine)
@@ -162,9 +163,9 @@ struct RecognitionEngineChoiceTests {
         #expect(gearOnly.languageMemory.current == .japanese && !gearOnly.languageMemory.isAutomatic)
     }
 
-    @Test("A panel settle cut, the gear language settle and the header window cuts are off on a fresh install and in Settings' Old and New, and the Swift engine honours them",
+    @Test("Off-by-default experimental cuts stay off on a fresh install and in Settings' Old and New, and the Swift engine honours them",
           arguments: [RecognitionCut.gearSettle, .resultSettle, .gearLanguageSettle, .headerWindowMask,
-                      .headerCoverSkip])
+                      .headerCoverSkip, .lazyPortalLevel, .resultStageGate])
     func panelSettleOffByDefault(_ cut: RecognitionCut) throws {
         let suite = "dynamicglyph-settle-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -223,6 +224,22 @@ struct RecognitionEngineChoiceTests {
         #expect(!preferences.recognitionCuts.contains(.gearLeanRead))
         // A session that falls back to the Swift engine keeps it.
         #expect(RecognitionCut.swiftEngineCuts.contains(.gearLeanRead))
+    }
+
+    @Test("Header visual cache and command notice cache are on by default in New, off in Old, and honoured by Swift",
+          arguments: [RecognitionCut.headerVisualCache, .commandNoticeCache])
+    func headerAndCommandCachingOnByDefault(_ cut: RecognitionCut) throws {
+        let suite = "dynamicglyph-cache-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = AppPreferences(defaults: defaults)
+        #expect(AppPreferences.defaultRecognitionCuts.contains(cut))
+        #expect(preferences.recognitionCuts.contains(cut))
+        RecognitionEngineSelection.old.apply(to: preferences)
+        #expect(!preferences.recognitionCuts.contains(cut))
+        RecognitionEngineSelection.new.apply(to: preferences)
+        #expect(preferences.recognitionCuts.contains(cut))
+        #expect(RecognitionCut.swiftEngineCuts.contains(cut))
     }
 
     @Test("The cuts are listed in their fixed order, or as none")
@@ -314,11 +331,13 @@ struct RecognitionEngineChoiceTests {
         #expect(setup.engine is SwiftFrameRecognitionEngine && setup.engine.name == "swift")
         #expect(setup.fallback == reason)
         // The Swift engine honours only the output's cuts.
-        #expect(setup.cuts == [.lazyImage, .planeGate, .headerStillSkip, .gearLeanRead])
+        #expect(setup.cuts == [.lazyImage, .planeGate, .headerStillSkip, .gearLeanRead,
+                               .headerVisualCache, .commandNoticeCache])
         #expect(setup.label == "swift (chose cpp: \(reason))")
         #expect(setup.logLine(logic: "swift", logicChoice: .swift)
                 == "recognition engine swift (chose cpp, which can't take this Glyph list: \(reason))"
-                + " · logic swift (chose swift) · cuts lazyImage planeGate headerStillSkip gearLeanRead")
+                + " · logic swift (chose swift) · cuts lazyImage planeGate headerStillSkip gearLeanRead"
+                + " headerVisualCache commandNoticeCache")
         // The Power section's header says the same, within its width.
         let meter = PowerMeter(clock: { 0 }, cpuTime: { 0 }, thermalState: { 0 })
         meter.reset(languages: GameLanguageMemory(language: .english, isAutomatic: false), engine: setup.label,
@@ -329,7 +348,7 @@ struct RecognitionEngineChoiceTests {
         let header = lines[start...].prefix { $0 == lines[start] || $0.hasPrefix(" ") }
             .joined(separator: " ").split(separator: " ").joined(separator: " ")
         #expect(header == "engine swift (chose cpp: \(reason)) · logic swift · cuts lazyImage planeGate"
-                + " headerStillSkip gearLeanRead",
+                + " headerStillSkip gearLeanRead headerVisualCache commandNoticeCache",
                 "\(header)")
         // The Swift engine makes nothing of a frame before a hack, as it would on the shipped arm.
         #expect(setup.engine.sessionValidatedAt == nil && setup.engine.sessionCalibration == nil)

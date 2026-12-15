@@ -104,6 +104,20 @@ through JSON logs and hack history, and displayed under the panel heading.
 Old saved panels without the field decode normally. Effects do not contribute
 to item quantities or imply that any other mod was applied.
 
+## Map countdowns behind the panel
+
+The drop panel is translucent. A round button of the game's map with a
+countdown, such as `6d 12h`, can show through it, and Vision reads it in
+whichever cell it falls: a tester report had all five items of a
+Bonus panel read, yet the panel saved as partly read, because the countdown in
+its one empty cell counted as an unreadable row. A body line whose whole text,
+trimmed, is one or two groups of one to three digits each followed by `d`,
+`h`, `m` or `s`, with optional spaces between (`6d 12h`, `12h 30m`, `45m`,
+`6d12h`), is dropped before rows are formed (`GameText.isCountdown`, the same
+in every language and in both engines): it is not an unreadable row, does not
+join an item's text in the same cell, and does not make its cell a row to
+reread. A line with a quantity marker, or any other text, is read as before.
+
 ## Multiplied quantities
 
 The game prints a quantity in white, or in red when a multiplier applied to

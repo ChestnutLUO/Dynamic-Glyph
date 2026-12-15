@@ -143,6 +143,12 @@ bool Summary::bothPanelsRead() const {
     return true;
 }
 
+bool Summary::dropReadInFull() const {
+    if (!panelsReadInFull()) return false;
+    if (bothPanelsRead()) return true;
+    return panels.size() == 1 && panels[0].stage == GL_GEAR_STAGE_BONUS && panels[0].bonusTitleUnderName;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Conversion                                                                */
 
@@ -210,6 +216,7 @@ Summary summaryFrom(const gl_gear_summary &summary) {
             converted.entries = entriesFrom(panel.entries, panel.entryCount);
             converted.partial = panel.partial;
             if (panel.hasEffects) converted.effects = stringsFrom(panel.effects, panel.effectCount);
+            converted.bonusTitleUnderName = panel.bonusTitleUnderName;
             value.panels.push_back(std::move(converted));
         }
     }
@@ -252,6 +259,7 @@ void SummaryExport::fill(Summary value, gl_gear_summary *out) {
         converted.effectCount = panel.effects ? static_cast<int32_t>(panel.effects->size()) : 0;
         if (panel.effects)
             for (const std::string &effect : *panel.effects) effects_.push_back(view(effect));
+        converted.bonusTitleUnderName = panel.bonusTitleUnderName;
         panels_.push_back(converted);
     }
     gl_gear_summary result{};
@@ -452,6 +460,9 @@ struct gl_gear_tracker {
     std::map<int64_t, Slot> slots;
     std::optional<int32_t> fewestUnreadableRows;
     std::optional<Slot> effectSlot;
+    /// Every read of this panel had the Bonus title under the portal's name;
+    /// nil before its first read (`titleUnderName` in Swift).
+    std::optional<bool> titleUnderName;
     std::optional<double> absentSince;
     std::optional<double> departedAt;
     /// A departed Bonus panel with rows unconfirmed, kept open in case it
@@ -490,6 +501,7 @@ struct gl_gear_tracker {
         panel.entries = std::move(entries);
         panel.partial = partial;
         if (effect) panel.effects = std::vector<std::string>{*effect};
+        panel.bonusTitleUnderName = *currentStage == GL_GEAR_STAGE_BONUS && titleUnderName.value_or(false);
         return panel;
     }
 
@@ -504,6 +516,7 @@ struct gl_gear_tracker {
         slots.clear();
         fewestUnreadableRows.reset();
         effectSlot.reset();
+        titleUnderName.reset();
     }
 
     std::optional<Summary> finish(double time, const std::string &reason) {
@@ -670,6 +683,7 @@ struct gl_gear_tracker {
             if (entry.multiplied) slot.colors.emplace_back(entry.quantity, *entry.multiplied);
         }
         fewestUnreadableRows = std::min(fewestUnreadableRows.value_or(evidence.unreadableRows), evidence.unreadableRows);
+        titleUnderName = titleUnderName.value_or(true) && evidence.bodyOffset.has_value();
         if (evidence.effects) {
             for (const std::string &effect : *evidence.effects) {
                 if (effect != "ITO EN (+)" && effect != "ITO EN (-)") continue;
@@ -715,6 +729,10 @@ bool gl_gear_summary_both_panels_read(const gl_gear_summary *summary) {
     return summary != nullptr && summaryFrom(*summary).bothPanelsRead();
 }
 
+bool gl_gear_summary_drop_read_in_full(const gl_gear_summary *summary) {
+    return summary != nullptr && summaryFrom(*summary).dropReadInFull();
+}
+
 gc_string gl_gear_disposition_name(gl_gear_disposition disposition) {
     static const std::string names[] = {"accepted", "invalidTime", "outOfOrder", "closedInterval", "nonPanel"};
     int index = static_cast<int>(disposition);
@@ -756,6 +774,14 @@ static bool exportSummary(gl_gear_tracker *tracker, std::optional<Summary> summa
 bool gl_gear_tracker_accept(gl_gear_tracker *tracker, const gl_gear_evidence *evidence, gl_gear_summary *out) {
     if (tracker == nullptr || evidence == nullptr) return false;
     return exportSummary(tracker, tracker->accept(evidenceFrom(*evidence)), out);
+}
+
+bool gl_gear_tracker_accept_with_body_offset(gl_gear_tracker *tracker, const gl_gear_evidence *evidence,
+                                             gc_opt_double bodyOffset, gl_gear_summary *out) {
+    if (tracker == nullptr || evidence == nullptr) return false;
+    Evidence value = evidenceFrom(*evidence);
+    if (bodyOffset.has) value.bodyOffset = bodyOffset.value;
+    return exportSummary(tracker, tracker->accept(value), out);
 }
 
 bool gl_gear_tracker_observe(gl_gear_tracker *tracker, double time, bool panelCandidate, bool continuityLost,
@@ -1140,8 +1166,7 @@ struct gl_gear_display {
             standaloneItems += group.recognizedQuantity();
         } else {
             state = !group.hackID ? GL_GEAR_DISPLAY_UNATTACHED
-                    : (group.bothPanelsRead() && group.unidentifiedQuantity() == 0) ? GL_GEAR_DISPLAY_READ
-                                                                                     : GL_GEAR_DISPLAY_PARTIAL;
+                    : group.dropReadInFull() ? GL_GEAR_DISPLAY_READ : GL_GEAR_DISPLAY_PARTIAL;
         }
         completion = displayValue(state, group.hackID, group.recognizedQuantity(), 0);
         completedAt = group.closedAt;
@@ -1156,13 +1181,16 @@ struct gl_gear_display {
     void update(const gl_gear_wait *waiting, int32_t count, bool reading, bool associationUncertain, double time) {
         std::optional<gl_gear_display_value> next;
         bool hasWaiting = waiting != nullptr && count > 0;
-        if (completion && time >= completedAt && time - completedAt < 4) {
+        std::optional<int64_t> hackID;
+        if (!associationUncertain && hasWaiting) hackID = waiting[0].hackID;
+        // A panel being read now comes before the last drop's count, which
+        // returns if the reading ends within its four seconds.
+        if (reading) {
+            next = displayValue(GL_GEAR_DISPLAY_READING, hackID, std::nullopt, hasWaiting ? count : 0);
+        } else if (completion && time >= completedAt && time - completedAt < 4) {
             next = completion;
-        } else if (reading || hasWaiting) {
-            std::optional<int64_t> hackID;
-            if (!associationUncertain && hasWaiting) hackID = waiting[0].hackID;
-            next = displayValue(reading ? GL_GEAR_DISPLAY_READING : GL_GEAR_DISPLAY_WAITING, hackID, std::nullopt,
-                                hasWaiting ? count : 0);
+        } else if (hasWaiting) {
+            next = displayValue(GL_GEAR_DISPLAY_WAITING, hackID, std::nullopt, count);
         } else if (standalone) {
             next = displayValue(GL_GEAR_DISPLAY_WATCHING, std::nullopt, standaloneItems, 0);
         }

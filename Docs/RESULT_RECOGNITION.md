@@ -251,7 +251,8 @@ python3 Tools/check-result-replay.py <screen-recording.mp4> \
    correct and deliberate-error recordings before enabling either automatic
    correctness claim. Until then, log neutral visual observations such as
    stage identity and lit/colour independently, and evaluate comparisons against
-   human annotations only. Never infer correctness from stage arrival or bonus.
+   human annotations only. Never infer correctness from stage arrival or from
+   the Hacking Bonus. The one outcome a bonus settles is in rule 7.
 4. OCR Hacking Bonus and Speed Bonus within their separately labelled regions.
    Keep missing/unreadable values distinct from a genuine 0%. Read displayed
    values rather than calculating them from time or assumed scoring formulas.
@@ -274,6 +275,26 @@ python3 Tools/check-result-replay.py <screen-recording.mp4> \
    layouts, and capture interruption as uncertainty. Preserve independently
    established fields without inventing missing ones. Never inspect our own
    overlay as though it were the game's result row.
+7. A final Speed Bonus above 0% settles every unknown outcome of that hack as
+   accepted. Ingress awards a Speed Bonus only when every Glyph of the hack
+   was drawn correctly, and the app's saved results agree: of 122 hacks with a
+   final Speed Bonus above 0%, none had a rejected Glyph (114 all accepted, 8
+   with some unread), and all 3 hacks with a rejected Glyph had 0%. A settled
+   outcome is not marked apart from one read from the screen: no flag or
+   status says so in saved results, displays or logs, and the hack is read in
+   full (`complete`) once both bonuses are final. This is the only per-Glyph
+   outcome taken from a bonus. A Speed Bonus of 0%, one observed but never
+   final, or none read changes nothing, and the Hacking Bonus settles
+   nothing. An outcome read as rejected is never changed. A Glyph read as
+   rejected, or read both ways, under a final Speed Bonus above 0%
+   contradicts the game: nothing is settled, and the hack's `summary` rows in
+   `results.jsonl` say `speedBonusContradiction: true` for review.
+   `HackResultTracker` and its C++ twin apply the rule on every update, so
+   the saved record, the hack card, statistics, the comparison with the input
+   check and the logs see the same outcomes from the update where the bonus
+   becomes final. A final value reopened by a differing read, or a rejection
+   read later, takes the settled outcomes back. Results saved before this
+   rule keep their unknown outcomes.
 
 ### Coverage and recognition scheduling
 
@@ -287,7 +308,8 @@ the overlaid app diagrams from the game's row.
 When the row/name is covered but the central panel is readable, the compact UI
 falls back to bonuses only. It may show final values only if finality was
 established; otherwise label them as observed values / result incomplete.
-Do not infer correctness, final stage, or last-slot identity from the amount.
+Do not infer final stage or last-slot identity from the amount, nor correctness
+beyond rule 7: a final Speed Bonus above 0% settles unread outcomes as accepted.
 Glyph names corroborate position when visible; their short lifetime must not
 make capturing every name a mandatory condition for reading the bonus panel.
 
@@ -482,11 +504,18 @@ not imply that statistics recording is off when history is explicitly enabled.
 Detailed evidence is still required for a reproducible validator bug report;
 a statistics summary alone is not a substitute.
 
-Initial history retention: keep at most **1,000 hacks or 90 days**, whichever
-limit removes an entry first. Prune on load and after writes, and recompute
-aggregates from retained summaries; label them as retained history, not lifetime
-statistics. State the retention policy beside the preference. Diagnostic session
-folders retain their own deletion rules and are not pruned by history retention.
+History retention: by default keep at most **1,000 hacks or 90 days**,
+whichever limit removes an entry first. The player can turn either limit off
+in the result options ("Delete after 90 days", "Keep at most 1,000"); turning
+one back on asks before it deletes what it no longer allows. Prune on load,
+after writes and when a limit is turned on, and recompute aggregates from
+retained summaries; label them as retained history, not lifetime statistics.
+State the retention policy beside the preference. Each iPhone applies its own
+limits, so with iCloud sync another iPhone that keeps a limit still deletes
+from every iPhone. The newest hack and drop this iPhone removed by a limit are
+remembered, so Statistics still treats the oldest day kept as possibly partial
+after the limits are turned off. Diagnostic session folders retain their own
+deletion rules and are not pruned by history retention.
 Use versioned records and atomic writes; test supported schema migrations,
 missing fields, and interrupted writes. Preserve unsupported/corrupt records
 without silently interpreting or overwriting them, and offer a confirmed reset.

@@ -6,7 +6,8 @@ import GlyphRecognition
 /// Which rows a gear read rereads on its own frame. Constrained capture (Low
 /// Power Mode, a hot phone) used to reread none; it now rereads, once, a row
 /// the panel read left unparsed, as a red "x1 Portal Key" was in all five
-/// reads of a portal panel in a field report.
+/// reads of a portal panel in a field report, and a levelled item's row whose level
+/// it left unread.
 @Suite("Gear row rereads")
 struct GearRowRereadTests {
     static func entry(_ column: Int, _ row: Int, item: String? = "Resonator", level: Int? = 7,
@@ -39,6 +40,48 @@ struct GearRowRereadTests {
         // A row read without a name is an entry, not an unreadable row.
         #expect(rereads([0, 1], [Self.entry(0, 0, item: nil), Self.entry(1, 0)], unreadable: 1, .unparsed,
                         asked: &asked).isEmpty)
+    }
+
+    @Test("Constrained: one reread of a levelled item whose level went unread, and of no other row read")
+    func constrainedUnreadLevel() {
+        // Two tester reports on a hot phone: an XMP Burster
+        // whose level the panel pass lost was saved without it.
+        var asked: [Int] = []
+        func unread(_ column: Int, _ row: Int, _ item: String?) -> GearDropEntry {
+            GearDropEntry(column: column, row: row, item: item, levelState: .unreadable, level: nil, quantity: 3,
+                          multiplied: true)
+        }
+        let burster = unread(0, 0, "XMP Burster")
+        #expect(rereads([0, 1], [burster, Self.entry(1, 0)], unreadable: 0, .unparsed, asked: &asked) == [0])
+        #expect(asked.isEmpty, "no colour check, and no pixels for it")
+        for item in ["Resonator", "XMP Burster", "Power Cube", "Ultra Strike"] {
+            #expect(rereads([0, 1], [unread(0, 0, item), Self.entry(1, 0)], unreadable: 0, .unparsed,
+                            asked: &asked) == [0], "\(item)")
+        }
+        // Not an item without levels, whatever its level state says; not a
+        // known level; not a row without a name.
+        let key = GearDropEntry(column: 1, row: 0, item: "Portal Key", levelState: .notApplicable, level: nil,
+                                quantity: 1)
+        for others in [[key], [unread(1, 0, "Portal Key")], [Self.entry(1, 0, item: "XMP Burster", level: 8)],
+                       [unread(1, 0, nil)]] {
+            #expect(rereads([0, 1], [Self.entry(0, 0)] + others, unreadable: 0, .unparsed, asked: &asked).isEmpty,
+                    "\(others)")
+        }
+        // An empty cell still only when the panel read counted an unreadable row.
+        #expect(rereads([0, 1, 2, 3], [burster, Self.entry(1, 0), Self.entry(0, 1)], unreadable: 0, .unparsed,
+                        asked: &asked) == [0])
+        #expect(rereads([0, 1, 2, 3], [burster, Self.entry(1, 0), Self.entry(0, 1)], unreadable: 1, .unparsed,
+                        asked: &asked) == [0, 3])
+        #expect(asked.isEmpty)
+        // Every constrained reread is one the unconstrained rule makes too.
+        for unreadable in [0, 1] {
+            let entries = [burster, Self.entry(1, 0), unread(0, 1, nil),
+                           GearDropEntry(column: 1, row: 1, item: "Portal Key", levelState: .notApplicable,
+                                         level: nil, quantity: 1, multiplied: false)]
+            let constrained = rereads([0, 1, 2, 3, 4, 5], entries, unreadable: unreadable, .unparsed, asked: &asked)
+            let all = rereads([0, 1, 2, 3, 4, 5], entries, unreadable: unreadable, .unresolved, asked: &asked)
+            #expect(Set(constrained).isSubset(of: all))
+        }
     }
 
     @Test("Unconstrained rereads are unchanged: unparsed, unnamed, level unread, or not clearly white")

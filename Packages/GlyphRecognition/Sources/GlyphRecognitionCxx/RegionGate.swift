@@ -18,7 +18,10 @@ public enum RegionGate {
 
     /// Whether the drone footer's label may hold a `DroneFooterProbe`
     /// candidate: at least half the yellow the probe asks for, counted under
-    /// looser thresholds. True for planes it cannot read.
+    /// looser thresholds. True for planes it cannot read. It passes every
+    /// label `DroneFooterProbe.showsLabel` accepts too, which asks the same
+    /// yellow of less of the region, so the drone view's looks use it before
+    /// rendering the label.
     public static func footerMayHoldCandidate(_ planes: FramePlanes) -> Bool {
         let rect = DroneFooterProbe.textRect(width: planes.width, height: planes.height)
         guard let count = yellowCount(planes, in: rect) else { return true }

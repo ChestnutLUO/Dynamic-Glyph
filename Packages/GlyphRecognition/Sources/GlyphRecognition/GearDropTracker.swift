@@ -172,6 +172,12 @@ public struct GearDropTracker: Sendable {
     private var fewestUnreadableRows: Int?
     /// Effects use the same agreement and contradiction rules as item names.
     private var effectSlot: Slot?
+    /// Every read of this panel had the Bonus title under the portal's name
+    /// (`bodyOffset`); nil before its first read. One read without it
+    /// clears it for the panel: the panel then counts as an ordinary Bonus
+    /// panel, which alone is no complete drop, so a doubtful title can only
+    /// leave a drop partial, never make a missed portal panel look complete.
+    private var titleUnderName: Bool?
     private var absentSince: Double?
     /// First absent source frame once the departure span is established.
     /// Late reads cannot erase this boundary or carry a new panel into it.
@@ -325,6 +331,7 @@ public struct GearDropTracker: Sendable {
             }
         }
         fewestUnreadableRows = min(fewestUnreadableRows ?? evidence.unreadableRows, evidence.unreadableRows)
+        titleUnderName = (titleUnderName ?? true) && evidence.bodyOffset != nil
         for effect in evidence.effects ?? [] where effect == "ITO EN (+)" || effect == "ITO EN (-)" {
             if effectSlot == nil { effectSlot = Slot() }
             effectSlot?.accept(GearDropEntry(column: 0, row: 0, item: effect,
@@ -354,7 +361,7 @@ public struct GearDropTracker: Sendable {
 
     private mutating func savePanel() {
         if let panel = currentPanel() { panels.append(panel) }
-        slots = [:]; fewestUnreadableRows = nil; effectSlot = nil
+        slots = [:]; fewestUnreadableRows = nil; effectSlot = nil; titleUnderName = nil
     }
 
     /// The current panel as it would be saved now.
@@ -371,7 +378,8 @@ public struct GearDropTracker: Sendable {
                 || (effectSlot != nil && effect == nil)
             // An unread rarity meter is missing detail, like an unread level:
             // the item and quantity still count, and the panel is not partial.
-            return .init(stage: currentStage, entries: entries, partial: partial, effects: effect.map { [$0] })
+            return .init(stage: currentStage, entries: entries, partial: partial, effects: effect.map { [$0] },
+                         bonusTitleUnderName: currentStage == .bonus && titleUnderName == true)
         }
         return nil
     }

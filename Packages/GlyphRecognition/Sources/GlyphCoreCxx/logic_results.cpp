@@ -207,6 +207,7 @@ struct Hack {
     optional<double> closedAt;
     optional<string> closeReason;
     optional<double> inputStartedAt, inputEndedAt;
+    bool speedBonusContradiction = false;
 
     /// `HackResult.inputSeconds`.
     optional<double> inputSeconds() const {
@@ -224,7 +225,7 @@ struct Hack {
             && finalSpeedBonus == other.finalSpeedBonus && outcomes == other.outcomes
             && outcomeTimes == other.outcomeTimes && closedAt == other.closedAt
             && closeReason == other.closeReason && inputStartedAt == other.inputStartedAt
-            && inputEndedAt == other.inputEndedAt;
+            && inputEndedAt == other.inputEndedAt && speedBonusContradiction == other.speedBonusContradiction;
     }
     bool operator!=(const Hack &other) const { return !(*this == other); }
 };
@@ -358,6 +359,7 @@ bool readHack(const gl_result_hack *in, Hack &out) {
     if (!readOptionalString(in->closeReason, hack.closeReason)) return false;
     hack.inputStartedAt = readOptionalDouble(in->inputStartedAt);
     hack.inputEndedAt = readOptionalDouble(in->inputEndedAt);
+    hack.speedBonusContradiction = in->speedBonusContradiction;
     out = std::move(hack);
     return true;
 }
@@ -408,6 +410,7 @@ struct HackOut {
         out.inputStartedAt = emitOptional(hack.inputStartedAt);
         out.inputEndedAt = emitOptional(hack.inputEndedAt);
         out.inputSeconds = emitOptional(hack.inputSeconds());
+        out.speedBonusContradiction = hack.speedBonusContradiction;
         return out;
     }
 };
@@ -440,6 +443,9 @@ struct Tracker {
     double previousTime = -kInfinity;
     Run<int64_t> stage, hacking, speed;
     vector<Run<gl_result_appearance>> slots;
+    /// The outcomes read from the screen; `result.outcomes` are these, settled
+    /// by a final Speed Bonus (`settleOutcomes`).
+    vector<gl_result_outcome> readOutcomes;
     std::set<size_t> conflictedSlots;
     optional<double> absentSince, exitSince;
 
@@ -449,6 +455,7 @@ struct Tracker {
         result.outcomes.assign(count, GL_RESULT_OUTCOME_UNKNOWN);
         result.outcomeTimes.assign(count, std::nullopt);
         slots.assign(count, Run<gl_result_appearance>());
+        readOutcomes.assign(count, GL_RESULT_OUTCOME_UNKNOWN);
     }
 
     bool accept(const Evidence &evidence) {
@@ -480,12 +487,12 @@ struct Tracker {
                 gl_result_outcome outcome = *known == GL_RESULT_APPEARANCE_GOLD
                     ? GL_RESULT_OUTCOME_ACCEPTED : GL_RESULT_OUTCOME_REJECTED;
                 // Contradiction is uncertainty, not permission to overwrite a result.
-                if (result.outcomes[index] != GL_RESULT_OUTCOME_UNKNOWN && result.outcomes[index] != outcome) {
+                if (readOutcomes[index] != GL_RESULT_OUTCOME_UNKNOWN && readOutcomes[index] != outcome) {
                     conflictedSlots.insert(index);
-                    result.outcomes[index] = GL_RESULT_OUTCOME_UNKNOWN;
+                    readOutcomes[index] = GL_RESULT_OUTCOME_UNKNOWN;
                     result.outcomeTimes[index].reset();
                 } else {
-                    result.outcomes[index] = outcome;
+                    readOutcomes[index] = outcome;
                     if (!result.outcomeTimes[index]) result.outcomeTimes[index] = time;
                 }
             }
@@ -569,6 +576,7 @@ struct Tracker {
     }
 
     void updateState() {
+        settleOutcomes();
         if (!result.firstPanelTime) {
             result.state = result.closedAt ? GL_RESULT_STATE_NOT_OBSERVED : GL_RESULT_STATE_AWAITING;
         } else {
@@ -576,6 +584,23 @@ struct Tracker {
                 != result.outcomes.end();
             result.state = result.finalHackingBonus && result.finalSpeedBonus && !anyUnknown
                 ? GL_RESULT_STATE_COMPLETE : GL_RESULT_STATE_PARTIAL;
+        }
+    }
+
+    /// `HackResultTracker.settleOutcomes`: Ingress awards a Speed Bonus only
+    /// when every Glyph was drawn correctly, so under a final Speed Bonus
+    /// above 0% every unread outcome is accepted, unless a Glyph was read as
+    /// rejected or both ways, which contradicts it.
+    void settleOutcomes() {
+        bool awarded = result.finalSpeedBonus && *result.finalSpeedBonus > 0;
+        bool readRejected = !conflictedSlots.empty()
+            || std::find(readOutcomes.begin(), readOutcomes.end(), GL_RESULT_OUTCOME_REJECTED) != readOutcomes.end();
+        result.speedBonusContradiction = awarded && readRejected;
+        result.outcomes = readOutcomes;
+        if (awarded && !readRejected) {
+            for (gl_result_outcome &outcome : result.outcomes) {
+                if (outcome == GL_RESULT_OUTCOME_UNKNOWN) outcome = GL_RESULT_OUTCOME_ACCEPTED;
+            }
         }
     }
 };

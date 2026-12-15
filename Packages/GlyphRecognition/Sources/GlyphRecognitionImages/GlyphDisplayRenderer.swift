@@ -32,33 +32,78 @@ public struct GlyphDisplayRenderer {
         /// The array behind each Glyph: visible on the background, well below
         /// every stroke colour.
         public var frame = CGColor(red: 0.30, green: 0.31, blue: 0.38, alpha: 1)
+        /// A next hack countdown's last ten seconds: a hue no state uses.
+        public var countdownAlert = CGColor(red: 1.00, green: 0.56, blue: 0.16, alpha: 1)
+        /// The status edge of the colour style while a countdown runs between
+        /// hacks.
+        public var countdownCalm = CGColor(red: 0.47, green: 0.42, blue: 0.92, alpha: 1)
         public init() {}
     }
 
     public let palette: Palette
     private let table: GlyphTable?
     private let layout: GlyphDiagramLayout
+    /// Each countdown kind's symbol, drawn as given on the badge's light
+    /// pill, so in the background colour.
+    let countdownSymbols: [CountdownKind: CGImage]
 
     public init(table: GlyphTable?, palette: Palette = Palette(),
-                layout: GlyphDiagramLayout = GlyphDiagramLayout(inset: 0.06)) {
+                layout: GlyphDiagramLayout = GlyphDiagramLayout(inset: 0.06),
+                countdownSymbols: [CountdownKind: CGImage] = [:]) {
         self.table = table
         self.palette = palette
         self.layout = layout
+        self.countdownSymbols = countdownSymbols
+    }
+
+    /// The status edge's width on a canvas of `size`.
+    func ringWidth(_ size: CGSize) -> CGFloat { max(4, size.height * 0.08) }
+
+    /// The radius of the status edge's inner corners, concentric with the
+    /// window's own.
+    func innerCornerRadius(_ size: CGSize, windowCornerRadius: CGFloat) -> CGFloat {
+        let edge = ringWidth(size)
+        return min(max(0, windowCornerRadius - edge), (size.height - 2 * edge) / 2, (size.width - 2 * edge) / 2)
+    }
+
+    /// The row inside the status edge that the tiles and the messages take.
+    func contentRow(_ size: CGSize) -> CGRect {
+        let inset = ringWidth(size) + 5
+        return CGRect(x: inset, y: inset, width: size.width - inset * 2, height: size.height - inset * 2)
+    }
+
+    /// One text size for every message in `row`, so no message is harder to
+    /// read in the small window than another.
+    func messageFontSize(_ row: CGRect) -> CGFloat {
+        max(10, min(row.height * 0.5, row.width / 24))
     }
 
     /// `windowCornerRadius` is the rounding the system clips the window to,
     /// in canvas units (`PiPCanvasConfiguration.cornerRadius(windowWidth:)`),
     /// so the status edge's inner corners can follow it. Zero for a square
     /// destination.
+    ///
+    /// `countdown`, when given, is drawn in `countdownStyle`, during a hack
+    /// too, and while the style shows it, it takes the status edge's place
+    /// (`countdownFrame`): the two are never drawn together. Without one the
+    /// window is drawn exactly as it was before the countdown existed,
+    /// whatever the style.
+    ///
+    /// Once the hack is over (`GlyphDisplaySnapshot.hackOver`), its tiles
+    /// are not drawn again: the gear status, or the line of a window with no
+    /// hack on screen. `notice`, a line the app has already worded, takes
+    /// that last line's place, or gear-only capture's between drops; never a
+    /// hack's, the command phase's or a drop being read.
     public func draw(_ snapshot: GlyphDisplaySnapshot, in context: CGContext,
-                     size: CGSize, atUptime now: Double, windowCornerRadius: CGFloat = 0) {
+                     size: CGSize, atUptime now: Double, windowCornerRadius: CGFloat = 0,
+                     countdown: WindowCountdown? = nil, countdownStyle: FloatingCountdownStyle = .standard,
+                     notice: String? = nil) {
         context.saveGState()
         defer { context.restoreGState() }
         // Top-left origin, y increasing downwards, for everything below.
         context.translateBy(x: 0, y: size.height)
         context.scaleBy(x: 1, y: -1)
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-
 
         // The window this is scaled into measured 189 x 106 points on device,
         // so the canvas carries one row of diagrams and nothing else: names,
@@ -70,42 +115,79 @@ public struct GlyphDisplayRenderer {
         // the whole canvas and the content sits in a rounded rectangle
         // concentric with that clip: a square inner corner would leave the
         // edge thick at each corner and thin along the sides.
-        let ringWidth = max(4, size.height * 0.08)
-        context.setFillColor(statusColour(snapshot, atUptime: now))
+        let edge = ringWidth(size)
+        let frame = countdownFrame(snapshot, atUptime: now, countdown: countdown, style: countdownStyle)
+        context.setFillColor(frame ?? statusColour(snapshot, atUptime: now))
         context.fill(CGRect(origin: .zero, size: size))
-        let content = CGRect(origin: .zero, size: size).insetBy(dx: ringWidth, dy: ringWidth)
-        let innerRadius = min(max(0, windowCornerRadius - ringWidth), content.height / 2, content.width / 2)
+        let running = countdown.flatMap { $0.isRunning ? $0 : nil }
+        let content = CGRect(origin: .zero, size: size).insetBy(dx: edge, dy: edge)
+        let innerRadius = innerCornerRadius(size, windowCornerRadius: windowCornerRadius)
         context.setFillColor(palette.background)
         context.addPath(CGPath(roundedRect: content, cornerWidth: innerRadius, cornerHeight: innerRadius,
                                transform: nil))
         context.fillPath()
 
-        let inset = ringWidth + 5
-        let row = CGRect(x: inset, y: inset,
-                         width: size.width - inset * 2,
-                         height: size.height - inset * 2)
-        if let gear = snapshot.visibleGear(atUptime: now) {
+        if let frame, let running, countdownStyle.drawsBorder {
+            drawEdgeBar(running, frame: frame, size: size, windowCornerRadius: windowCornerRadius, in: context)
+        }
+        if let frame, let running, countdownStyle == .blocks {
+            drawEdgeBlocks(running, frame: frame, size: size, windowCornerRadius: windowCornerRadius, in: context)
+        }
+        let badge = countdownStyle.drawsBadge
+            ? running.map { badgeLayout($0, size: size, windowCornerRadius: windowCornerRadius) } : nil
+        let row = contentRow(size, besides: badge)
+        // A message keeps the full row's size beside the badge, and is trimmed.
+        let messageSize = messageFontSize(contentRow(size))
+        let gear = snapshot.visibleGear(atUptime: now)
+        // Gear-only capture watches between drops; a notice may say its line
+        // there, never over a drop being read or its result.
+        let shownNotice = snapshot.hackOver && snapshot.state != .command
+            && (gear == nil || gear?.state == .watching) ? notice : nil
+        if let shownNotice {
+            drawMessage(shownNotice, color: palette.primaryText, in: context, rect: row, fontSize: messageSize)
+        } else if let gear {
             drawMessage(gear.message(currentHackID: snapshot.hackID), color: palette.primaryText,
-                        in: context, rect: row)
-        } else { drawTiles(snapshot, in: context, rect: row, atUptime: now) }
+                        in: context, rect: row, fontSize: messageSize)
+        } else if snapshot.hackOver {
+            drawMessage(waitingText(snapshot, atUptime: now), color: palette.secondaryText, in: context,
+                        rect: row, fontSize: messageSize)
+        } else { drawTiles(snapshot, in: context, rect: row, atUptime: now, messageSize: messageSize) }
+        if let badge { drawBadge(badge, in: context) }
     }
 
     /// A line in place of the tiles, such as the gear status or "Start a
-    /// Glyph hack in Ingress.": one size for all, so no message is harder to
-    /// read in the small window than another.
-    private func drawMessage(_ text: String, color: CGColor, in context: CGContext, rect: CGRect) {
-        let fontSize = max(10, min(rect.height * 0.5, rect.width / 24))
+    /// Glyph hack in Ingress.", at the row's one message size.
+    private func drawMessage(_ text: String, color: CGColor, in context: CGContext, rect: CGRect,
+                             fontSize: CGFloat) {
         draw(text: text, at: CGPoint(x: rect.minX + 4, y: rect.midY - fontSize * 0.6),
              size: fontSize, weight: .semibold, color: color, in: context, maxWidth: rect.width - 8)
+    }
+
+    /// `image` drawn upright in the y-down space, keeping its proportions.
+    func drawImage(_ image: CGImage, fittedIn rect: CGRect, in context: CGContext) {
+        let aspect = CGFloat(image.width) / CGFloat(max(1, image.height))
+        let fitted = aspect >= 1
+            ? CGSize(width: rect.width, height: rect.width / aspect)
+            : CGSize(width: rect.height * aspect, height: rect.height)
+        let placed = CGRect(x: rect.midX - fitted.width / 2, y: rect.midY - fitted.height / 2,
+                            width: fitted.width, height: fitted.height)
+        context.saveGState()
+        // Core Graphics draws an image the right way up in a y-up space, so
+        // the y-down space is flipped back for it, about the image's own box.
+        context.translateBy(x: placed.minX, y: placed.maxY)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(origin: .zero, size: placed.size))
+        context.restoreGState()
     }
 
     // MARK: - Tiles
 
     private func drawTiles(_ snapshot: GlyphDisplaySnapshot, in context: CGContext,
-                           rect: CGRect, atUptime now: Double) {
+                           rect: CGRect, atUptime now: Double, messageSize: CGFloat) {
         let styles = snapshot.tileStyles
         guard !styles.isEmpty else {
-            drawMessage(waitingText(snapshot, atUptime: now), color: palette.secondaryText, in: context, rect: rect)
+            drawMessage(waitingText(snapshot, atUptime: now), color: palette.secondaryText, in: context,
+                        rect: rect, fontSize: messageSize)
             return
         }
         let columnWidth = rect.width / CGFloat(styles.count)
@@ -139,12 +221,15 @@ public struct GlyphDisplayRenderer {
             let markColour = check.verdict == .differs ? palette.warning : palette.primaryText
             if check.verdict == .differs {
                 context.setStrokeColor(palette.warning)
-                context.setLineWidth(max(2, rect.height * 0.035))
+                context.setLineWidth(differsStrokeWidth(rect))
                 context.setLineDash(phase: 0, lengths: [])
-                context.stroke(rect.insetBy(dx: 2, dy: 2))
+                context.stroke(rect.insetBy(dx: Self.differsInset, dy: Self.differsInset))
             }
             if check.showsSymbol {
-                let side = max(12, rect.height * 0.24)
+                // Inside its own column, which the badge can narrow: past it
+                // the mark would cover the tile beside it, or the status edge.
+                // Without a countdown no column is ever narrower than this.
+                let side = min(max(12, rect.height * 0.24), max(0, rect.width - 4))
                 let badge = CGRect(x: rect.maxX - side - 2, y: rect.minY + 2, width: side, height: side)
                 context.setFillColor(palette.background)
                 context.fillEllipse(in: badge)
@@ -153,6 +238,12 @@ public struct GlyphDisplayRenderer {
             }
         }
     }
+
+    /// The red outline of a slot drawn differently, `differsInset` inside its
+    /// column. On a tall canvas it is wide enough to reach past the row's
+    /// edges, which the countdown keeps clear of.
+    static let differsInset: CGFloat = 2
+    func differsStrokeWidth(_ column: CGRect) -> CGFloat { max(2, column.height * 0.035) }
 
     private func drawDiagram(for id: GlyphID, in context: CGContext, rect: CGRect,
                              colour: CGColor, dashed: Bool) {
@@ -244,16 +335,16 @@ public struct GlyphDisplayRenderer {
     }
 
     func waitingText(_ snapshot: GlyphDisplaySnapshot, atUptime now: Double) -> String {
-        if snapshot.indicatorsObstructed {
+        // Once the hack is over its covered slot row says nothing any more:
+        // the result panel hides the row while the tracker still holds the
+        // input phase, and the status then reads as waiting.
+        if snapshot.indicatorsObstructed, snapshot.displayStatus(atUptime: now) != .waiting {
             return snapshot.statusLine(atUptime: now)
         }
         switch snapshot.state {
         case .command:
             return String(localized: "Get ready — the sequence is coming.", bundle: #bundle,
                           comment: "Floating window, before the sequence is shown.")
-        case .completed:
-            return String(localized: "This hack's sequence wasn't caught.", bundle: #bundle,
-                          comment: "Floating window, after a hack with no collected Glyphs.")
         default:
             return String(localized: "Start a Glyph hack in Ingress.", bundle: #bundle,
                           comment: "Floating window, when no hack is on screen. 'Glyph hack' is an Ingress term.")
@@ -308,12 +399,31 @@ public struct GlyphDisplayRenderer {
 
     enum Weight { case regular, semibold }
 
-    private func draw(text: String, at origin: CGPoint, size: CGFloat, weight: Weight,
-                      color: CGColor, in context: CGContext, maxWidth: CGFloat? = nil) {
-        guard !text.isEmpty else { return }
+    /// The system font; `steadyDigits` gives every digit the same width, so a
+    /// clock does not shift as it counts.
+    func font(size: CGFloat, weight: Weight, steadyDigits: Bool = false) -> CTFont {
         let font = CTFontCreateUIFontForLanguage(weight == .semibold ? .emphasizedSystem : .system,
                                                  size, nil)
             ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        guard steadyDigits else { return font }
+        let feature: [String: Any] = [
+            kCTFontFeatureTypeIdentifierKey as String: kNumberSpacingType,
+            kCTFontFeatureSelectorIdentifierKey as String: kMonospacedNumbersSelector
+        ]
+        let descriptor = CTFontDescriptorCreateWithAttributes(
+            [kCTFontFeatureSettingsAttribute as String: [feature]] as CFDictionary)
+        return CTFontCreateCopyWithAttributes(font, size, nil, descriptor)
+    }
+
+    func textWidth(_ text: String, font: CTFont) -> CGFloat {
+        CGFloat(CTLineGetTypographicBounds(makeLine(text, font: font, color: palette.primaryText), nil, nil, nil))
+    }
+
+    func draw(text: String, at origin: CGPoint, size: CGFloat, weight: Weight,
+              color: CGColor, in context: CGContext, maxWidth: CGFloat? = nil,
+              steadyDigits: Bool = false) {
+        guard !text.isEmpty else { return }
+        let font = font(size: size, weight: weight, steadyDigits: steadyDigits)
         var shown = text
         if let maxWidth {
             // Trim rather than let a long Glyph name run into the next tile.

@@ -73,7 +73,11 @@ public struct HackResult: Sendable, Equatable {
     public var observedSpeedBonus: Int?
     public var finalHackingBonus: Int?
     public var finalSpeedBonus: Int?
+    /// As read from the screen, with every unread one accepted under a final
+    /// Speed Bonus above 0% (`HackResultTracker`), the same as one read.
     public var outcomes: [GameSlotOutcome]
+    /// When each outcome was first read from the screen; nil for one not
+    /// read, a settled one included. Never logged, saved or shown.
     public var outcomeTimes: [Double?]
     public var closedAt: Double?
     public var closeReason: String?
@@ -81,6 +85,10 @@ public struct HackResult: Sendable, Equatable {
     /// result appeared.
     public var inputStartedAt: Double?
     public var inputEndedAt: Double?
+    /// A final Speed Bonus above 0% while a Glyph was read as rejected, or
+    /// read both ways, which the game never shows: no outcome was settled.
+    /// For the results log only; never saved or shown.
+    public var speedBonusContradiction = false
 
     /// How long the player drew, from the input screen to submitting: only
     /// once the result appeared, so an abandoned hack has none. Frame

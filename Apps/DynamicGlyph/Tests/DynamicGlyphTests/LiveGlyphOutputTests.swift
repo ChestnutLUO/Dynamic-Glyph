@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreMedia
+import CoreText
 import CoreVideo
 import Foundation
 import GlyphRecognition
@@ -579,6 +580,60 @@ struct LiveGlyphOutputTests {
         harness.output.close()
     }
 
+    /// A field report: the floating window over the header
+    /// hid the completion screen, so the hack was never over, and after its
+    /// gear the Island and the window went back to its Glyphs. The header
+    /// here reads everything but the completion screen.
+    @Test("A hack whose completion screen is never read is over once its result panel is read, through its gear and the map")
+    func hackOverByResultPanel() throws {
+        let empty = try Frames.recorded("field-00456"), glyph = try Frames.recorded("field-00443")
+        let input = try Frames.recorded("field-00492")
+        let size = (width: CVPixelBufferGetWidth(empty), height: CVPixelBufferGetHeight(empty))
+        let result = try Frames.recorded("four-final", size: size)
+        let base = try Frames.recorded("five-base", size: size), bonus = try Frames.recorded("five-bonus", size: size)
+        let map = try Frames.recorded("frame-02092", ext: "jpg")
+        let completionUnseen: GameHeaderReader.HeaderOperation = { image, time in
+            let recognizer = HeaderTextRecognizer(language: .english)
+            let reading: HeaderReading
+            switch image {
+            case .frame(let frame): reading = try await recognizer.read(frame, sourceTime: time)
+            case .region(let header): reading = try await recognizer.read(headerRegion: header, sourceTime: time)
+            }
+            return reading.phase == .completed
+                ? HeaderReading(phase: .unknown, matchedText: "", confidence: 0, sourceTime: time) : reading
+        }
+        let harness = try Harness(keepsLogs: false, readsResults: true, readsGear: true,
+                                  headerOperation: completionUnseen)
+        let script: [(String, CVPixelBuffer, Int)] = [("empty", empty, 20), ("glyph", glyph, 20), ("input", input, 30),
+                                                      ("result", result, 60), ("base", base, 40), ("bonus", bonus, 40),
+                                                      ("map", map, 40)]
+        var index = 0
+        var seen: [String: [GlyphDisplaySnapshot]] = [:]
+        for (name, buffer, count) in script {
+            let before = harness.updates.values.count
+            for _ in 0..<count {
+                let time = Double(index) / 20
+                harness.output.process(try harness.frame(buffer, at: time, arrival: 100 + time))
+                try harness.waitForTextReads()
+                index += 1
+            }
+            seen[name] = harness.updates.values.dropFirst(before).map(\.snapshot)
+        }
+        let hack = (seen["glyph"] ?? []) + (seen["input"] ?? [])
+        #expect(hack.contains { $0.state == .input }, "the hack's input was followed: \(Set(hack.map(\.state)))")
+        #expect(!(seen["result"] ?? []).contains { $0.state == .completed }, "no completion screen read")
+        for snapshot in hack where snapshot.state == .presenting || snapshot.state == .input {
+            #expect(!snapshot.hackOver, "during the hack at \(snapshot.sourceFrameTime)")
+        }
+        #expect(seen["result"]?.last?.hackOver == true, "over once its result panel is read")
+        for name in ["base", "bonus", "map"] {
+            let snapshots = seen[name] ?? []
+            #expect(!snapshots.isEmpty && snapshots.allSatisfy(\.hackOver),
+                    "\(name): \(snapshots.filter { !$0.hackOver }.count) of \(snapshots.count) not over")
+        }
+        harness.output.close()
+    }
+
     @Test("After a hack, its result and its gear drop are read as with power saving off, at full speed on their own evidence",
           arguments: [false, true])
     func resultAndGearAfterHack(sameSize: Bool) throws {
@@ -933,6 +988,23 @@ struct LiveGlyphOutputTests {
     /// each text read: the map, the command channel, two Glyphs, the input,
     /// the result, both gear panels, the map again. Nil `logic` and `engine`
     /// leave the output its own Swift arms.
+    /// Where two runs' rows of one log first differ, and in which fields:
+    /// the failure's own message cuts long logs off before the difference.
+    private static func firstDifference(_ first: [String], _ second: [String]) -> String {
+        guard first != second else { return "no difference" }
+        guard let index = zip(first, second).enumerated().first(where: { $0.element.0 != $0.element.1 })?.offset else {
+            return "\(first.count) rows against \(second.count), equal as far as both go"
+        }
+        func fields(_ row: String) -> [String: String] {
+            let object = (try? JSONSerialization.jsonObject(with: Data(row.utf8))) as? [String: Any] ?? [:]
+            return object.mapValues { "\($0)" }
+        }
+        let a = fields(first[index]), b = fields(second[index])
+        let differing = Set(a.keys).union(b.keys).sorted().filter { a[$0] != b[$0] }
+            .map { "\($0): \(a[$0] ?? "absent") against \(b[$0] ?? "absent")" }
+        return "row \(index) of \(first.count) and \(second.count), \(differing.joined(separator: "; "))"
+    }
+
     private struct ScriptedHack {
         var snapshots: [GlyphDisplaySnapshot]
         var logs: [String: [String]]
@@ -983,10 +1055,15 @@ struct LiveGlyphOutputTests {
             let folder = try #require(harness.directory).url
             // Every log a session keeps, less the per-frame timings, the
             // text lane's latencies and each gear read pass's Vision time,
-            // which no logic decides.
+            // which no logic decides. The lane's completed counts go too: a
+            // row is written while its frame is handled, and whether a read
+            // has finished by then is the thread's timing, not a decision.
+            // On a busy Mac two runs differed in `headerCompleted` alone, by
+            // one, in 2 of 314 rows (0 and 1 in the first row, 36 and 35 in
+            // another), with every other field of every log equal.
             let timed: Set<String> = ["processingMilliseconds", "queueMilliseconds", "recordingOfferMilliseconds",
                                       "headerLatencyMilliseconds", "resultLatencyMilliseconds",
-                                      "resultTotalLatencyMilliseconds"]
+                                      "resultTotalLatencyMilliseconds", "headerCompleted", "resultCompleted"]
             var logs: [String: [String]] = [:]
             for name in ["recognition", "tracking", "results", "gear-drops", "commands", "input-validation"] {
                 let text = try String(contentsOf: folder.appendingPathComponent("\(name).jsonl"), encoding: .utf8)
@@ -1045,7 +1122,7 @@ struct LiveGlyphOutputTests {
         shipped.expectCoversEveryArea()
         #expect(cpp.snapshots == shipped.snapshots)
         for (log, rows) in shipped.logs {
-            #expect(cpp.logs[log] == rows, "\(log).jsonl")
+            #expect(cpp.logs[log] == rows, "\(log).jsonl: \(Self.firstDifference(rows, cpp.logs[log] ?? []))")
         }
         #expect(cpp.results == shipped.results)
         #expect(cpp.gear == shipped.gear)
@@ -1155,7 +1232,7 @@ struct LiveGlyphOutputTests {
         swift.expectCoversEveryArea()
         #expect(defaults.snapshots == swift.snapshots)
         for (log, rows) in swift.logs where log != "recognition" && log != "gear-drops" {
-            #expect(defaults.logs[log] == rows, "\(log).jsonl")
+            #expect(defaults.logs[log] == rows, "\(log).jsonl: \(Self.firstDifference(rows, defaults.logs[log] ?? []))")
         }
         // The gear lean read, a default, leaves out passes that change no
         // read: each gear read logs its passes, and only they may differ.
@@ -1208,7 +1285,8 @@ struct LiveGlyphOutputTests {
         let setup = makeRecognitionEngine(choice: AppPreferences.defaultRecognitionEngine, table: table,
                                           cuts: AppPreferences.defaultRecognitionCuts)
         #expect(setup.engine is SwiftFrameRecognitionEngine
-                && setup.cuts == [.lazyImage, .planeGate, .headerStillSkip, .gearLeanRead])
+                && setup.cuts == [.lazyImage, .planeGate, .headerStillSkip, .gearLeanRead,
+                                  .headerVisualCache, .commandNoticeCache])
         #expect(setup.label == "swift (chose cpp: 513 Glyphs, the C++ engine takes at most 512)")
         let hack = try ScriptedHack.run(logic: AppPreferences.defaultRecognitionLogic, engine: setup.engine,
                                         cuts: setup.cuts, table: table)
@@ -1962,6 +2040,837 @@ struct HeaderStartupCueTests {
     }
 }
 
+@Suite("Countdown readings at the entry point")
+struct LiveCountdownTests {
+    /// Three seconds of 20-Hz frames, each frame's text read awaited.
+    private static func play(_ harness: Harness, _ buffer: CVPixelBuffer, from start: Double = 0, count: Int = 60) throws {
+        for index in 0..<count {
+            harness.output.process(try harness.frame(buffer, at: start + Double(index) / 20))
+            try harness.waitForTextReads()
+        }
+    }
+
+    private static func lines(_ url: URL) throws -> [[String: Any]] {
+        try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map {
+            try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
+        }
+    }
+
+    @Test("A banner that states a cooldown twice logs one reading, starts one countdown and is read a few times",
+          arguments: [118, 450])
+    func bannerReading(_ seconds: Int) throws {
+        let reads = Collected<(width: Int, height: Int, time: Double)>()
+        let harness = try Harness(countdownOperation: { image, kind, _, time in
+            #expect(kind == .portal)
+            reads.append((image.width, image.height, time))
+            return .init(outcome: .seconds(seconds, language: "en"))
+        })
+        try Self.play(harness, try Frames.banner())
+        let state = harness.output.countdownState
+        let metrics = harness.output.textReadMetrics
+        _ = try harness.finish()
+        let calls = reads.values
+        let first = try #require(calls.first)
+        // The text between the lines, inside the brackets.
+        #expect(abs(first.width - 531) <= 2 && abs(first.height - 95) <= 3, "crop \(first.width)x\(first.height)")
+        #expect((2...5).contains(calls.count), "\(calls.count) reads in 3 s of banner")
+        #expect(metrics.countdownSubmitted == calls.count && metrics.countdownCompleted == calls.count)
+        let rows = try Self.countdownRows(harness).filter { $0["kind"] as? String != "read" }
+        #expect(rows.count == 1)
+        let row = try #require(rows.first)
+        let expectedKeys: Set<String> = seconds > 300 ? ["kind", "seconds", "sourceTime", "unusual"]
+            : ["kind", "seconds", "sourceTime"]
+        #expect(Set(row.keys) == expectedKeys)
+        #expect(row["kind"] as? String == "portal" && row["seconds"] as? Int == seconds)
+        #expect(row["sourceTime"] as? Double == first.time, "the first of the two agreeing reads")
+        if seconds > 300 { #expect(row["unusual"] as? Bool == true) }
+        #expect(state.countdowns == [HackCountdown(kind: .portal, endTime: first.time + Double(seconds), sourceTime: first.time)])
+        #expect(state.running(at: first.time + 1) == 1)
+        #expect(state.next(at: first.time + 1)?.endTime == first.time + Double(seconds))
+        #expect(harness.countdowns.values.last == state, "the state another step is given")
+    }
+
+    @Test("A banner showing other text is read once and gives no reading; the log keeps the read alone")
+    func otherText() throws {
+        let reads = Collected<Double>()
+        let harness = try Harness(countdownOperation: { _, _, _, time in
+            reads.append(time)
+            return .init(outcome: .otherText, lines: [.init(text: "Portal not in range", confidence: 1)])
+        })
+        try Self.play(harness, try Frames.banner())
+        #expect(harness.output.countdownState.countdowns.isEmpty)
+        _ = try harness.finish()
+        #expect(reads.values.count == 1)
+        let rows = try Self.countdownRows(harness)
+        #expect(rows.count == 1, "the read's row and no reading")
+        #expect(rows.first?["kind"] as? String == "read" && rows.first?["outcome"] as? String == "otherText")
+    }
+
+    @Test("The drone view's timer is read without any hack: the first read a second in checks the footer, two agreeing reads half a second apart start the countdown, then reads stop")
+    func droneTimerWithoutHack() throws {
+        let reads = Collected<Double>(), footers = Collected<Double>()
+        let meter = PowerMeter()
+        let harness = try Harness(meter: meter, countdownOperation: { _, kind, _, time in
+            #expect(kind == .drone)
+            reads.append(time)
+            return .init(outcome: .seconds(3598, language: nil), lines: [.init(text: "59:58", confidence: 1)])
+        }, droneFooterOperation: { _, time in
+            footers.append(time)
+            return true
+        })
+        try Self.play(harness, try Frames.drone(timer: "59:58"))
+        let state = harness.output.countdownState
+        _ = try harness.finish()
+        let calls = reads.values
+        #expect(calls.count == 2, "\(calls)")
+        let first = try #require(calls.first)
+        #expect((1.0...1.3).contains(first), "nothing is read in the view's first second: \(first)")
+        #expect(footers.values == [first], "the footer is checked once, with the first read")
+        if calls.count == 2 { #expect((0.5...0.8).contains(calls[1] - first), "\(calls)") }
+        #expect(state.countdowns == [HackCountdown(kind: .drone, endTime: first + 3598, sourceTime: first)])
+        let rows = try Self.countdownRows(harness)
+        let readRows = rows.filter { $0["kind"] as? String == "read" }
+        #expect(readRows.map { $0["footer"] as? String } == ["drone", nil])
+        #expect(readRows.allSatisfy { $0["watch"] as? String == "drone" && $0["outcome"] as? String == "seconds" })
+        #expect(rows.contains { $0["kind"] as? String == "drone" && $0["seconds"] as? Int == 3598 })
+        let snapshot = meter.snapshot()
+        #expect(snapshot.total(.droneLook).count > 0 && snapshot.total(.droneGated).count == 0)
+    }
+
+    @Test("A footer that is not the drone view's leaves the timer unread for as long as the label stays")
+    func droneFooterRefused() throws {
+        let reads = Collected<Double>(), footers = Collected<Double>()
+        let harness = try Harness(countdownOperation: { _, _, _, time in
+            reads.append(time)
+            return .init(outcome: .seconds(3598, language: nil))
+        }, droneFooterOperation: { _, time in
+            footers.append(time)
+            return false
+        })
+        try Self.play(harness, try Frames.drone(timer: "59:58"))
+        #expect(harness.output.countdownState.countdowns.isEmpty)
+        _ = try harness.finish()
+        #expect(reads.values.isEmpty)
+        #expect(footers.values.count == 1)
+        let rows = try Self.countdownRows(harness)
+        #expect(rows.count == 1 && rows.first?["footer"] as? String == "other"
+                    && rows.first?["outcome"] as? String == "nothing")
+    }
+
+    @Test("An empty timer box is never read, and a screen without the label never renders it")
+    func droneNotRead() throws {
+        for (frames, label) in [(try Frames.drone(timer: nil), true), (try Frames.banner(), false)] {
+            let reads = Collected<Double>(), footers = Collected<Double>()
+            let meter = PowerMeter()
+            let harness = try Harness(meter: meter, countdownOperation: { _, kind, _, time in
+                if kind == .drone { reads.append(time) }
+                return .init(outcome: .otherText)
+            }, droneFooterOperation: { _, time in
+                footers.append(time)
+                return true
+            })
+            try Self.play(harness, frames)
+            _ = try harness.finish()
+            #expect(reads.values.isEmpty && footers.values.isEmpty, "label \(label)")
+            let snapshot = meter.snapshot()
+            if label {
+                #expect(snapshot.total(.droneGated).count == 0)
+            } else {
+                // A look twice a second, each ended by the planes' yellow.
+                #expect((5...7).contains(snapshot.total(.droneGated).count), "\(snapshot.total(.droneGated).count)")
+                #expect(snapshot.total(.footerRender).count == 0)
+            }
+        }
+    }
+
+    /// The rows of `countdowns.jsonl`, none when it was never made.
+    private static func countdownRows(_ harness: Harness) throws -> [[String: Any]] {
+        let url = try #require(harness.directory).url.appendingPathComponent("countdowns.jsonl")
+        return FileManager.default.fileExists(atPath: url.path) ? try lines(url) : []
+    }
+
+    /// Banner frames at 20 Hz whose arrival uptime is 1,000 s past their
+    /// source time, each frame's text read awaited.
+    private static func playBanner(_ harness: Harness, count: Int = 60) throws {
+        let banner = try Frames.banner()
+        for index in 0..<count {
+            let time = Double(index) / 20
+            harness.output.process(try harness.frame(banner, at: time, arrival: 1000 + time))
+            try harness.waitForTextReads()
+        }
+    }
+
+    /// `recognition.jsonl`'s analysis mode for each analysed frame, by its source time.
+    private static func analysisModes(_ rows: [[String: Any]]) -> [Double: String] {
+        var modes: [Double: String] = [:]
+        for row in rows {
+            if let time = row["presentationTime"] as? Double, let mode = row["analysisMode"] as? String { modes[time] = mode }
+        }
+        return modes
+    }
+
+    /// The live report: eleven reads, all finished, and no
+    /// countdown. Each read's row says what it read, so the cause shows.
+    @Test("A read that gives no countdown writes a row with its text from both looks, and no countdown")
+    func failedReadIsLogged() throws {
+        let reads = Collected<(time: Double, language: GameLanguage)>()
+        let lines: [GameHeaderReader.CountdownTextLine] = [
+            .init(text: "Portal running hot. Cooldown in 42$k", confidence: 1), .init(text: "5d 18h", confidence: 0.5)
+        ]
+        let lettering: [GameHeaderReader.CountdownTextLine] = [.init(text: "Portal running hot. Cooldown in 425", confidence: 1)]
+        let harness = try Harness(countdownOperation: { _, _, language, time in
+            reads.append((time, language))
+            return .init(outcome: .nothing, lines: lines, letteringLines: lettering)
+        })
+        try Self.playBanner(harness)
+        #expect(harness.output.countdownState.countdowns.isEmpty)
+        let modes = Self.analysisModes(try harness.finish())
+        let calls = reads.values
+        let rows = try Self.countdownRows(harness)
+        #expect(calls.count >= 2 && rows.count == calls.count, "\(rows.count) rows for \(calls.count) reads")
+        for (row, call) in zip(rows, calls) {
+            let keys: Set<String> = ["kind", "watch", "sourceTime", "uptime", "analysisMode", "language", "stale",
+                                     "outcome", "lines", "letteringLines"]
+            #expect(Set(row.keys) == keys)
+            #expect(row["kind"] as? String == "read" && row["watch"] as? String == "banner")
+            #expect(row["outcome"] as? String == "nothing" && row["stale"] as? Bool == false)
+            #expect(row["sourceTime"] as? Double == call.time && row["uptime"] as? Double == 1000 + call.time)
+            #expect(row["language"] as? String == call.language.rawValue)
+            #expect(row["analysisMode"] as? String != nil && row["analysisMode"] as? String == modes[call.time],
+                    "the read frame's mode, as recognition.jsonl gives it")
+            let logged = (row["lines"] as? [[String: Any]])?.map {
+                "\($0["text"] as? String ?? "")@\($0["confidence"] as? Double ?? -1)"
+            }
+            #expect(logged == ["Portal running hot. Cooldown in 42$k@1.0", "5d 18h@0.5"])
+            let looked = (row["letteringLines"] as? [[String: Any]])?.compactMap { $0["text"] as? String }
+            #expect(looked == ["Portal running hot. Cooldown in 425"])
+        }
+    }
+
+    @Test("Two agreeing reads write two read rows, then the reading's row as before")
+    func agreeingReadsAreLogged() throws {
+        let reads = Collected<Double>()
+        let harness = try Harness(countdownOperation: { _, _, _, time in
+            reads.append(time)
+            return .init(outcome: .seconds(93, language: "en"),
+                         lines: [.init(text: "Portal running hot. Cooldown in 93s", confidence: 1)])
+        })
+        try Self.playBanner(harness, count: 20)
+        _ = try harness.finish()
+        let calls = reads.values
+        let rows = try Self.countdownRows(harness)
+        #expect(calls.count >= 2 && rows.count == calls.count + 1, "\(rows.count) rows for \(calls.count) reads")
+        let kinds = rows.compactMap { $0["kind"] as? String }
+        #expect(Array(kinds.prefix(3)) == ["read", "read", "portal"], "\(kinds)")
+        for (row, time) in zip(rows.filter { $0["kind"] as? String == "read" }, calls) {
+            #expect(row["outcome"] as? String == "seconds" && row["seconds"] as? Int == 93)
+            #expect(row["sourceTime"] as? Double == time && row["letteringLines"] == nil)
+        }
+        let reading = try #require(rows.first { $0["kind"] as? String == "portal" })
+        #expect(Set(reading.keys) == ["kind", "seconds", "sourceTime"])
+        #expect(reading["seconds"] as? Int == 93 && reading["sourceTime"] as? Double == calls.first)
+    }
+
+    private struct ReadFailure: LocalizedError {
+        var errorDescription: String? { "Vision stopped" }
+    }
+
+    @Test("A read that throws writes a row with its error, and the banner is read again")
+    func thrownReadIsLogged() throws {
+        let reads = Collected<Double>()
+        let harness = try Harness(countdownOperation: { _, _, _, time in
+            reads.append(time)
+            throw ReadFailure()
+        })
+        try Self.playBanner(harness, count: 20)
+        #expect(harness.output.countdownState.countdowns.isEmpty)
+        _ = try harness.finish()
+        let rows = try Self.countdownRows(harness)
+        #expect(reads.values.count >= 2 && rows.count == reads.values.count)
+        for row in rows {
+            #expect(row["outcome"] as? String == "failed" && row["error"] as? String == "Vision stopped")
+            #expect(row["lines"] == nil && row["stale"] as? Bool == false)
+        }
+    }
+
+    @Test("A read made stale by a clock break, while it runs or before it is taken, is logged as stale and starts nothing",
+          arguments: [true, false])
+    func staleReadIsLogged(inFlight: Bool) throws {
+        let reads = Collected<Double>()
+        let release = DispatchSemaphore(value: 0)
+        let harness = try Harness(countdownOperation: { _, _, _, time in
+            reads.append(time)
+            if reads.values.count == 1 {
+                if inFlight { _ = release.wait(timeout: .now() + 20) }
+                return .init(outcome: .seconds(60, language: "en"))
+            }
+            return .init(outcome: .otherText)
+        })
+        let banner = try Frames.banner()
+        var submittedArrival: Double?
+        for index in 200..<260 {
+            let time = Double(index) / 20
+            harness.output.process(try harness.frame(banner, at: time, arrival: 1000 + time))
+            if harness.output.textReadMetrics.countdownSubmitted > 0 { submittedArrival = 1000 + time }
+            if submittedArrival == nil || !inFlight { try harness.waitForTextReads() }
+            if submittedArrival != nil { break }
+        }
+        let arrival = try #require(submittedArrival, "a countdown read was submitted")
+        // The frames' clock goes back: a clock break.
+        harness.output.process(try harness.frame(banner, at: 5, arrival: 1100))
+        release.signal()
+        try harness.waitForTextReads()
+        harness.output.process(try harness.frame(banner, at: 5.05, arrival: 1100.05))
+        try harness.waitForTextReads()
+        #expect(harness.output.countdownState.countdowns.isEmpty)
+        #expect(harness.output.textReadMetrics.staleCompletions == (inFlight ? 1 : 0))
+        _ = try harness.finish()
+        let rows = try Self.countdownRows(harness)
+        let first = try #require(rows.first)
+        #expect(first["stale"] as? Bool == true && first["sourceTime"] as? Double == reads.values.first)
+        #expect(first["uptime"] as? Double == arrival)
+        #expect(first["outcome"] as? String == "seconds" && first["seconds"] as? Int == 60)
+        #expect(rows.count == reads.values.count)
+        let later = rows.dropFirst()
+        #expect(later.allSatisfy { $0["kind"] as? String == "read" && $0["outcome"] as? String == "otherText" })
+        // With the first read held, the next starts only on the last frame and
+        // finishes after it: closing logs it, dropped unused, so stale too.
+        #expect(later.map { $0["stale"] as? Bool } == [inFlight])
+    }
+
+    @Test("A read whose row cannot be written as JSON is left out and reported; the countdown goes on")
+    func readRowNotJSON() throws {
+        let harness = try Harness(countdownOperation: { _, _, _, _ in
+            .init(outcome: .seconds(118, language: "en"), lines: [.init(text: "Cooldown in 118s", confidence: .nan)])
+        })
+        try Self.playBanner(harness)
+        #expect(harness.output.countdownState.countdowns.count == 1)
+        let error = harness.updates.values.last?.diagnostics?.error
+        #expect(error == "Evidence log: a countdown read's row is not JSON", "\(error ?? "no error")")
+        _ = try harness.finish()
+        let rows = try Self.countdownRows(harness)
+        #expect(rows.count == 1 && rows.first?["kind"] as? String == "portal", "only the reading's row")
+    }
+
+    @Test("A countdown log that cannot be made reports its error; the reads and the countdown go on")
+    func unwritableLog() throws {
+        let harness = try Harness(countdownOperation: { _, _, _, _ in .init(outcome: .seconds(118, language: "en")) })
+        let url = try #require(harness.directory).url.appendingPathComponent("countdowns.jsonl")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        try Self.playBanner(harness)
+        #expect(harness.output.countdownState.countdowns.count == 1)
+        let error = harness.updates.values.last?.diagnostics?.error
+        #expect(error?.hasPrefix("Evidence log") == true, "\(error ?? "no error")")
+        #expect(try harness.finish().count >= 20, "the other logs are kept")
+    }
+
+    @Test("Without the banner nothing is read for a countdown and every log is as with the readings off")
+    func withoutBanner() throws {
+        let map = try Frames.recorded("frame-02092", ext: "jpg")
+        let empty = try Frames.recorded("field-00456"), glyph = try Frames.recorded("field-00443")
+        let reads = Collected<Double>()
+        func run(_ readsCountdowns: Bool) throws -> (files: [String], rows: [String]) {
+            let harness = try Harness(readsResults: true, readsGear: true, countdownOperation: { _, _, _, time in
+                reads.append(time)
+                return .init(outcome: .seconds(1, language: nil))
+            }, readsCountdowns: readsCountdowns)
+            try Self.play(harness, map, count: 40)
+            try Self.play(harness, empty, from: 2, count: 10)
+            try Self.play(harness, glyph, from: 2.5, count: 10)
+            try Self.play(harness, Frames.solid(), from: 3, count: 20)
+            #expect(harness.output.countdownState == .empty)
+            let rows = try harness.finish()
+            let directory = try #require(harness.directory).url
+            let files = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+            // Wall-clock timings differ from run to run; everything else must not.
+            // The lane's completed counts are timings too: a row is written
+            // while its frame is handled, and whether a read has finished by
+            // then is the thread's timing. Two runs differed in the first
+            // row's `headerCompleted` alone, 1 and 0, in one full run.
+            let timings: Set<String> = ["elapsed", "processingMilliseconds", "queueMilliseconds",
+                                        "recordingOfferMilliseconds", "headerLatencyMilliseconds",
+                                        "resultLatencyMilliseconds", "resultTotalLatencyMilliseconds",
+                                        "headerCompleted", "resultCompleted"]
+            let signatures = try rows.map { row in
+                let kept = row.filter { !timings.contains($0.key) }
+                return String(decoding: try JSONSerialization.data(withJSONObject: kept, options: [.sortedKeys]), as: UTF8.self)
+            }
+            return (files, signatures)
+        }
+        let on = try run(true), off = try run(false)
+        #expect(reads.values.isEmpty)
+        #expect(on.files == off.files)
+        #expect(!on.files.contains("countdowns.jsonl"))
+        #expect(on.rows.count == off.rows.count && on.rows.count >= 20)
+        for (index, pair) in zip(on.rows, off.rows).enumerated() where pair.0 != pair.1 {
+            Issue.record("row \(index) differs:\n\(pair.0)\n\(pair.1)")
+            break
+        }
+    }
+}
+
+// MARK: - Lazy portal level
+
+/// The `lazyPortalLevel` cut through the whole live output. A script says
+/// what the screen shows at each time; the engine finds what the script
+/// says (a portal screen, the input countdown, a drop panel), the header
+/// reads its phase, and the portal reads are injected. The tracker, the gear
+/// session, the text lane, the pace and the keeper are the real ones.
+@Suite("Lazy portal level in the live output", .serialized)
+struct LazyPortalLevelTests {
+    enum Shown: Sendable, Equatable {
+        /// The recorded day map: bright, no candidate.
+        case map
+        /// A dark screen with nothing on it, as the night map.
+        case darkMap
+        /// A portal screen; `changed` shows other pixels in its label columns.
+        case portal(PortalFaction, changed: Bool)
+        /// A dark screen whose header reads `phase`, with the input countdown or not.
+        case hack(GamePhase, timer: Bool)
+        /// A drop panel, read as a portal panel of one row.
+        case panel
+        /// The drop panel over the completion screen, whose header reads
+        /// completed: the hack is over, and the panel holds the lane.
+        case completedPanel
+    }
+    typealias Script = [(start: Double, shown: Shown)]
+
+    static let panelBounds = GearDropPanelBounds(top: 0.30, bottom: 0.50)
+    static let drop = [GearDropEntry(column: 0, row: 0, item: "Resonator", levelState: .known, level: 5, quantity: 3)]
+
+    static func shown(_ script: Script, at time: Double) -> Shown {
+        script.last { $0.start <= time + 1e-9 }?.shown ?? .map
+    }
+
+    /// What a read of a picture of `shown` gives: every label and the badge
+    /// of an L8 portal on the first screen, labels of L7 alone on the
+    /// changed one, so that a level tells which picture was read.
+    static func evidence(_ shown: Shown, at time: Double) -> PortalScreenEvidence? {
+        guard case .portal(let faction, let changed) = shown else { return nil }
+        return PortalScreenEvidence(sourceTime: time, resonators: Array(repeating: changed ? 7 : 8, count: 8),
+                                    unreadSlots: 0, badgeHue: changed ? nil : 259, faction: faction)
+    }
+
+    struct KeptReadFailure: Error {}
+
+    struct Run {
+        /// Portal reads of the screen on view, by frame time: the lane's
+        /// reads without the cut.
+        var laneReads: [Double] = []
+        /// Reads of kept pictures: the picture's time, and the frame the
+        /// lane took the read on.
+        var keptReads: [(picture: Double, at: Double)] = []
+        var gear: [HackGearAttachment] = []
+        /// The frame each gear and each level update came on; infinity for
+        /// those that came as the output closed.
+        var gearAt: [Double] = []
+        var levels: [(update: HackGearLevelUpdate, at: Double)] = []
+        var rows: [[String: Any]] = []
+        /// `gear-drops.jsonl`.
+        var gearRows: [[String: Any]] = []
+        var groupsClosedAt: [Double] = []
+        var metrics = GameHeaderReader.Metrics()
+        var kept: UInt64 = 0
+        var held: UInt64 = 0
+        /// Pictures held after each frame.
+        var pictures: [(time: Double, count: Int)] = []
+        var checkedPortal = false
+
+        func modes(in range: Range<Double>) -> [String] {
+            rows.filter { range.contains($0["presentationTime"] as? Double ?? -1) }
+                .compactMap { $0["analysisMode"] as? String }
+        }
+        /// The tracker's phase on each analysed frame in `range`, once per change.
+        func phases(in range: Range<Double>) -> [String] {
+            rows.filter { range.contains($0["presentationTime"] as? Double ?? -1) }
+                .reduce(into: [String]()) { phases, row in
+                    let phase = "\(row["phase"] as? String ?? "?")@\(row["presentationTime"] as? Double ?? -1)"
+                    if phases.last?.split(separator: "@").first != phase.split(separator: "@").first {
+                        phases.append(phase)
+                    }
+                }
+        }
+        func picturesHeld(from time: Double) -> [Int] { pictures.filter { $0.time >= time - 1e-9 }.map(\.count) }
+    }
+
+    /// Plays `script` at 20 Hz until `end` and closes the output. The first
+    /// `failingKeptReads` kept reads throw, and every read of a picture
+    /// taken within `failingPictures`.
+    static func play(_ script: Script, until end: Double, cuts: Set<RecognitionCut>, readsGear: Bool = true,
+                     powerSaving: Bool = true, logic: RecognitionLogicChoice? = nil,
+                     failingKeptReads: Int = 0, failingPictures: Range<Double>? = nil) throws -> Run {
+        let map = try Frames.recorded("frame-02092", ext: "jpg")
+        let width = CVPixelBufferGetWidth(map), height = CVPixelBufferGetHeight(map)
+        let portal = try Frames.solid(width: width, height: height)
+        let changed = try Frames.panel(luma: 60, bounds: GearDropPanelBounds(top: 0.28, bottom: 0.70),
+                                       width: width, height: height)
+        let dark = try Frames.panel(luma: 48, bounds: GearDropPanelBounds(top: 0, bottom: 1),
+                                    width: width, height: height)
+        let panel = try Frames.panel(luma: 90, bounds: panelBounds, width: width, height: height)
+        let clock = FrameTimeBox()
+        let laneReads = Collected<Double>(), keptReads = Collected<(picture: Double, at: Double)>()
+        let failures = FailureBudget(failingKeptReads)
+        let engine = ScriptedScreenEngine { Self.shown(script, at: $0) }
+        let meter = LiveGlyphOutputTests.meter()
+        let harness = try Harness(readsResults: true, readsGear: readsGear, powerSaving: powerSaving, engine: engine,
+                                  cuts: cuts, logic: logic, meter: meter, headerOperation: { _, time in
+            let phase: GamePhase
+            switch Self.shown(script, at: time) {
+            case .hack(let shownPhase, _): phase = shownPhase
+            case .completedPanel: phase = .completed
+            case .map, .darkMap, .portal, .panel:
+                return HeaderReading(phase: .unknown, matchedText: "", confidence: 0, sourceTime: time)
+            }
+            return HeaderReading(phase: phase, matchedText: "INJECTED \(phase.rawValue)", confidence: 1,
+                                 sourceTime: time)
+        }, portalOperation: { _, time in
+            laneReads.append(time)
+            guard let evidence = Self.evidence(Self.shown(script, at: time), at: time) else { throw KeptReadFailure() }
+            return evidence
+        }, keptPortalOperation: { picture in
+            keptReads.append((picture: picture.sourceTime, at: clock.time))
+            guard !failures.spend(), failingPictures?.contains(picture.sourceTime) != true,
+                  let evidence = Self.evidence(Self.shown(script, at: picture.sourceTime), at: picture.sourceTime)
+            else { throw KeptReadFailure() }
+            return evidence
+        }, gearReadingOperation: { _, bounds, time in
+            GearPanelReading(evidence: GearDropFrameEvidence(sourceTime: time, stage: .portal, bounds: bounds,
+                                                             entries: Self.drop))
+        })
+        var run = Run()
+        for index in 0...Int((end * 20).rounded()) {
+            let time = Double(index) / 20
+            clock.time = time
+            let buffer: CVPixelBuffer
+            switch Self.shown(script, at: time) {
+            case .map: buffer = map
+            case .portal(_, let isChanged): buffer = isChanged ? changed : portal
+            case .hack, .darkMap: buffer = dark
+            case .panel, .completedPanel: buffer = panel
+            }
+            harness.output.process(try harness.frame(buffer, at: time, arrival: 100 + time))
+            try harness.waitForTextReads()
+            run.pictures.append((time, harness.output.keptPortalPictureCount))
+            run.gearAt += Array(repeating: time, count: harness.gear.values.count - run.gearAt.count)
+            run.levels += harness.gearLevels.values.dropFirst(run.levels.count).map { ($0, time) }
+        }
+        run.rows = try harness.finish()
+        // After close, which reads the claims still waiting.
+        run.metrics = harness.output.textReadMetrics
+        run.laneReads = laneReads.values
+        run.keptReads = keptReads.values
+        run.gear = harness.gear.values
+        run.gearAt += Array(repeating: .infinity, count: run.gear.count - run.gearAt.count)
+        run.levels += harness.gearLevels.values.dropFirst(run.levels.count).map { ($0, .infinity) }
+        run.kept = meter.snapshot().total(.portalKept).count
+        run.held = meter.snapshot().total(.portalHeld).count
+        run.checkedPortal = engine.checkedPortal
+        guard readsGear else { return run }
+        let folder = try #require(harness.directory).url
+        let text = try String(contentsOf: folder.appendingPathComponent("gear-drops.jsonl"), encoding: .utf8)
+        run.gearRows = try text.split(separator: "\n").map { line in
+            try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        }
+        run.groupsClosedAt = run.gearRows.compactMap { $0["kind"] as? String == "group" ? $0["closedAt"] as? Double : nil }
+        return run
+    }
+
+    /// A hack whose header reads presenting from `start`, input with the
+    /// countdown two and a half seconds later, then the completion screen,
+    /// a drop panel for one and a half seconds and the map.
+    static func hack(from start: Double) -> Script {
+        [(start, .hack(.presenting, timer: false)), (start + 2.5, .hack(.input, timer: true)),
+         (start + 4.5, .hack(.completed, timer: false)), (start + 5.5, .panel), (start + 7, .map)]
+    }
+
+    /// Without power saving the header is read whenever the lane is free:
+    /// the kept read must still get its turn on the lane.
+    @Test("Portal screen, then a hack: one kept read on the lane once the hack is over, and the level reaches the hack's gear as without the cut",
+          arguments: [(RecognitionLogicChoice.swift, true), (.cpp, true), (.swift, false)])
+    func portalThenHack(_ logic: RecognitionLogicChoice, powerSaving: Bool) throws {
+        let script: Script = [(0, .map), (1, .portal(.resistance, changed: false))] + Self.hack(from: 3.2)
+        let off = try Self.play(script, until: 14, cuts: [], powerSaving: powerSaving, logic: logic)
+        let on = try Self.play(script, until: 14, cuts: [.lazyPortalLevel], powerSaving: powerSaving, logic: logic)
+
+        // The screen shows from 1 s until the hack starts.
+        #expect(off.laneReads.count >= 3 && off.laneReads.allSatisfy { (1..<3.2).contains($0) }, "\(off.laneReads)")
+        let level = try #require(off.gear.first?.portalLevel)
+        #expect(level.level == 8 && off.gear.count == 1, "\(off.gear)")
+
+        #expect(on.laneReads.isEmpty, "nothing is read on view: \(on.laneReads)")
+        #expect(on.keptReads.count == 1, "\(on.keptReads)")
+        let read = try #require(on.keptReads.first)
+        #expect((1..<3.2).contains(read.picture))
+        // The hack shows from 3.2 s, its completion from 7.7 s, its drop
+        // panel from 8.7 s to 10.2 s.
+        #expect(read.at >= 7.7 && !(8.7..<10.2).contains(read.at), "read once the hack is over, off the panel: \(read.at)")
+        #expect(on.groupsClosedAt.count == 1)
+        #expect(on.metrics.keptPortalSubmitted == 1 && on.metrics.keptPortalReadAtClose == 0)
+        #expect(on.metrics.portalSubmitted == 1, "the kept read is the session's only portal read")
+        #expect(on.gear.count == 1 && on.gear.first?.hackID == off.gear.first?.hackID)
+        #expect(on.gear.first?.portalLevel == level, "the same level, confidence and sources")
+        #expect(on.levels.isEmpty, "read before its gear closed, so no level follows it: \(on.levels)")
+        #expect(on.kept > 0 && on.held > 0)
+        #expect(on.pictures.last?.count == 0, "nothing is held once the claim is read")
+    }
+
+    /// The gear log's kinds with their times, for a failure to show the order.
+    static func timeline(_ rows: [[String: Any]]) -> [String] {
+        rows.map { row in
+            let time = (row["time"] ?? row["sourceTime"] ?? row["closedAt"]) as? Double
+            return "\(row["kind"] as? String ?? "?")@\(time.map { String(format: "%.2f", $0) } ?? "-")"
+        }
+    }
+
+    /// A hack whose drop panel comes over its completion screen: the panel
+    /// holds the lane from the hack's end, so its group closes before the
+    /// lane can read its pictures.
+    static func hackStraightToPanel(from start: Double) -> Script {
+        [(start, .hack(.presenting, timer: false)), (start + 2.5, .hack(.input, timer: true)),
+         (start + 4.5, .completedPanel), (start + 6, .map)]
+    }
+
+    @Test("Gear goes at once while its level is still read: delivered before the read, the level follows by the same estimate",
+          arguments: [(RecognitionLogicChoice.swift, true), (.cpp, true), (.swift, false)])
+    func gearBeforeLevel(_ logic: RecognitionLogicChoice, powerSaving: Bool) throws {
+        // On the map the header reads no phase: the tracker calls the hack
+        // interrupted, which counts as under way for 5 s after its last
+        // phase (the completion at about 9.2 s), and the read waits for that.
+        let script: Script = [(0, .map), (1, .portal(.resistance, changed: false))] + Self.hackStraightToPanel(from: 3.2)
+        let off = try Self.play(script, until: 18, cuts: [], powerSaving: powerSaving, logic: logic)
+        let on = try Self.play(script, until: 18, cuts: [.lazyPortalLevel], powerSaving: powerSaving, logic: logic)
+        let level = try #require(off.gear.first?.portalLevel)
+        #expect(level.level == 8 && off.levels.isEmpty, "\(off.gear) \(off.levels)")
+
+        let gear = try #require(on.gear.first)
+        let gearAt = try #require(on.gearAt.first)
+        let read = try #require(on.keptReads.first)
+        #expect(on.gear.count == 1 && gear.portalLevel == nil, "the gear goes without its level: \(on.gear)")
+        #expect(gearAt.isFinite && gearAt < read.at, "no wait: the gear at \(gearAt), the read at \(read.at)")
+        #expect(on.levels.map(\.update) == [
+            HackGearLevelUpdate(captureSessionID: 1, hackID: gear.hackID, state: .awaited),
+            HackGearLevelUpdate(captureSessionID: 1, hackID: gear.hackID, state: .read(level)),
+        ], "\(on.levels)")
+        #expect(on.levels.first?.at == gearAt, "awaited as the gear goes")
+        let patchedAt = try #require(on.levels.last?.at)
+        #expect(patchedAt.isFinite && patchedAt >= read.at,
+                "the level once read: \(patchedAt), reads \(on.keptReads), rows \(Self.timeline(on.gearRows)), phases after the gear \(on.phases(in: gearAt..<18))")
+        let awaited = try #require(on.gearRows.first { $0["kind"] as? String == "portalLevelAwaited" })
+        let late = try #require(on.gearRows.first { $0["kind"] as? String == "portalLevelLate" })
+        #expect(awaited["hackID"] as? Int == gear.hackID && awaited["time"] as? Double == gearAt)
+        #expect(late["hackID"] as? Int == gear.hackID && late["level"] as? Bool == true)
+        #expect(late["gearDeliveredAt"] as? Double == gearAt && late["time"] as? Double == patchedAt)
+        #expect(on.gearRows.contains { $0["kind"] as? String == "portalLevel" && $0["hackID"] as? Int == gear.hackID })
+    }
+
+    @Test("Gear still open at capture stop goes first; its level, read at stop, follows it")
+    func levelAtClose() throws {
+        // The drop panel shows until capture stops.
+        let script: Script = [(0, .map), (1, .portal(.resistance, changed: false))]
+            + Self.hackStraightToPanel(from: 3.2).dropLast()
+        let off = try Self.play(script, until: 9, cuts: [])
+        let on = try Self.play(script, until: 9, cuts: [.lazyPortalLevel])
+        let level = try #require(off.gear.first?.portalLevel)
+        #expect(level.level == 8)
+        #expect(on.gear.count == 1 && on.gear.first?.portalLevel == nil && on.gearAt == [.infinity], "\(on.gear)")
+        #expect(on.levels.map(\.update.state) == [.awaited, .read(level)], "\(on.levels)")
+        #expect(on.levels.allSatisfy { $0.at == .infinity })
+        #expect(on.metrics.keptPortalReadAtClose == 1)
+    }
+
+    @Test("A kept read that fails on every picture leaves the gear without a level, and says no level came")
+    func failedLevelAfterGear() throws {
+        let script: Script = [(0, .map), (1, .portal(.resistance, changed: false))] + Self.hackStraightToPanel(from: 3.2)
+        let on = try Self.play(script, until: 12, cuts: [.lazyPortalLevel], failingKeptReads: 3)
+        #expect(on.gear.count == 1 && on.gear.first?.portalLevel == nil)
+        #expect(on.keptReads.count >= 1)
+        let hackID = try #require(on.gear.first?.hackID)
+        // No screen and no settled Glyph count: the estimate gives nothing.
+        #expect(on.levels.map(\.update.state) == [.awaited, .read(nil)], "\(on.levels)")
+        let late = try #require(on.gearRows.first { $0["kind"] as? String == "portalLevelLate" })
+        #expect(late["hackID"] as? Int == hackID && late["level"] as? Bool == false)
+    }
+
+    @Test("Portal screen, then the map, then a hack on a screen never seen: nothing read, the pictures dropped, no level")
+    func portalThenMap() throws {
+        let script: Script = [(0, .map), (1, .portal(.resistance, changed: false)), (3, .map)] + Self.hack(from: 3.6)
+        let off = try Self.play(script, until: 14, cuts: [])
+        let on = try Self.play(script, until: 14, cuts: [.lazyPortalLevel])
+        // Without the cut the hack takes the read of the screen before the map.
+        #expect(off.gear.first?.portalLevel?.level == 8, "\(off.gear)")
+        #expect(on.keptReads.isEmpty && on.laneReads.isEmpty, "\(on.keptReads) \(on.laneReads)")
+        #expect(on.metrics.portalSubmitted == 0)
+        #expect(on.picturesHeld(from: 1.5).first.map { $0 > 0 } == true, "kept on the screen")
+        #expect(on.picturesHeld(from: 3.5).allSatisfy { $0 == 0 }, "dropped on the map: \(on.pictures)")
+        #expect(on.gear.count == 1 && on.gear.first?.portalLevel == nil, "\(on.gear)")
+    }
+
+    @Test("Screen A, the dark map, screen B for one kept look, a hack: B's failed read gives no level, never A's")
+    func otherScreenAfterDarkMap() throws {
+        // A and B show the same faction 1 s apart; B only 0.15 s, so one
+        // look of it is kept, and every read of it fails.
+        let screenB = 4.0..<4.15
+        let script: Script = [(0, .map), (1, .portal(.resistance, changed: false)), (3, .darkMap),
+                              (screenB.lowerBound, .portal(.resistance, changed: true))]
+            + Self.hack(from: screenB.upperBound)
+        let on = try Self.play(script, until: 15, cuts: [.lazyPortalLevel], failingPictures: screenB)
+        #expect(!on.keptReads.isEmpty && on.keptReads.allSatisfy { screenB.contains($0.picture) },
+                "only B's picture is read: \(on.keptReads)")
+        #expect(Set(on.keptReads.map(\.picture)).count == 1, "B gave one kept look: \(on.keptReads)")
+        #expect(on.gear.count == 1 && on.gear.first?.portalLevel == nil, "no level, never A's: \(on.gear)")
+        let followed = on.levels.compactMap { level -> PortalLevelEstimate? in
+            if case .read(let estimate) = level.update.state { return estimate }
+            return nil
+        }
+        #expect(followed.isEmpty, "no level follows the gear either: \(on.levels)")
+    }
+
+    @Test("Ten portal screens with no hack: nothing is read and at most two pictures are held, none at the end")
+    func tenScreensNoHack() throws {
+        var script: Script = [(0, .map)]
+        for screen in 0..<10 {
+            script += [(1 + 2 * Double(screen), .portal(screen % 2 == 0 ? .resistance : .enlightened, changed: false)),
+                       (2 + 2 * Double(screen), .map)]
+        }
+        let off = try Self.play(script, until: 21, cuts: [])
+        let on = try Self.play(script, until: 21, cuts: [.lazyPortalLevel])
+        for screen in 0..<10 {
+            let start = 1 + 2 * Double(screen)
+            #expect(off.laneReads.contains { (start..<start + 1).contains($0) }, "screen \(screen): \(off.laneReads)")
+        }
+        #expect(on.laneReads.isEmpty && on.keptReads.isEmpty, "\(on.laneReads) \(on.keptReads)")
+        #expect(on.metrics.portalSubmitted == 0)
+        #expect(on.kept >= 10 && on.held > 0, "kept \(on.kept), held \(on.held)")
+        #expect(on.pictures.allSatisfy { $0.count <= 2 }, "\(on.pictures.filter { $0.count > 2 })")
+        #expect(on.pictures.last?.count == 0)
+    }
+
+    @Test("On a portal screen the pace settles to the resting rate; the hack's screen is analysed at once and keeps the full rate")
+    func paceOnPortalScreen() throws {
+        let script: Script = [(0, .portal(.resistance, changed: false)), (6, .hack(.presenting, timer: false))]
+        let off = try Self.play(script, until: 8, cuts: [])
+        let on = try Self.play(script, until: 8, cuts: [.lazyPortalLevel])
+        #expect(!off.modes(in: 2.6..<6).isEmpty && off.modes(in: 2.6..<6).allSatisfy { $0 == "active" },
+                "\(off.modes(in: 2.6..<6))")
+        let resting = on.modes(in: 2.6..<6)
+        #expect(!resting.isEmpty && resting.allSatisfy { $0 == "resting" }, "\(resting)")
+        #expect(resting.count <= 15, "about 4 Hz: \(resting.count)")
+        let first = try #require(on.rows.first { ($0["presentationTime"] as? Double ?? -1) >= 6 - 1e-9 })
+        #expect(abs((first["presentationTime"] as? Double ?? -1) - 6) < 1e-6, "the screen switch is analysed")
+        #expect(first["analysisMode"] as? String == "active")
+        let hack = on.modes(in: 6..<8)
+        #expect(hack.count >= 38 && hack.allSatisfy { $0 == "active" }, "\(hack.count) \(hack)")
+    }
+
+    @Test("A failed read of the newest picture is followed by a read of the other, whose level the hack gets")
+    func failedReadRetries() throws {
+        let script: Script = [(0, .map), (1, .portal(.resistance, changed: false)),
+                              (2, .portal(.resistance, changed: true))] + Self.hack(from: 3.2)
+        let on = try Self.play(script, until: 14, cuts: [.lazyPortalLevel], failingKeptReads: 1)
+        #expect(on.keptReads.count == 2, "\(on.keptReads)")
+        if on.keptReads.count == 2 {
+            #expect((2..<3).contains(on.keptReads[0].picture), "the newest first: \(on.keptReads)")
+            #expect((1..<2).contains(on.keptReads[1].picture), "then the other: \(on.keptReads)")
+        }
+        #expect(on.metrics.portalError != nil)
+        #expect(on.gear.first?.portalLevel?.level == 8, "the other picture's level: \(on.gear)")
+    }
+
+    @Test("A picture is not carried to a hack after its bound: no sign of a hack within four seconds, or a hack over ten seconds after the screen",
+          arguments: [false, true])
+    func boundDropsPictures(signsOfAHack: Bool) throws {
+        // Dark screens after the portal screen: with no sign of a hack, or
+        // with the input countdown, a sign, until the hack starts.
+        let start = signsOfAHack ? 14.0 : 8.0
+        let script: Script = [(0, .map), (1, .portal(.resistance, changed: false)),
+                              (3, .hack(.unknown, timer: signsOfAHack))] + Self.hack(from: start)
+        let on = try Self.play(script, until: start + 11, cuts: [.lazyPortalLevel])
+        #expect(on.keptReads.isEmpty && on.laneReads.isEmpty, "\(on.keptReads) \(on.laneReads)")
+        #expect(on.picturesHeld(from: 1.5).first.map { $0 > 0 } == true, "kept on the screen")
+        // Four seconds, or ten, after the screen's last look at 3 s, and at
+        // most one resting look later.
+        let bound = signsOfAHack ? 13.0 : 7.0
+        #expect(on.picturesHeld(from: bound - 0.5).first.map { $0 > 0 } == true, "kept until the bound")
+        #expect(on.picturesHeld(from: bound + 0.3).allSatisfy { $0 == 0 },
+                "\(on.pictures.filter { $0.time >= bound - 1 && $0.time < bound + 1 })")
+        #expect(on.gear.count == 1 && on.gear.first?.portalLevel == nil, "\(on.gear)")
+    }
+
+    @Test("With gear reading off the cut keeps nothing, reads nothing and the portal screen is not looked for")
+    func gearOffKeepsNothing() throws {
+        let script: Script = [(0, .portal(.resistance, changed: false)), (6, .map)]
+        let off = try Self.play(script, until: 7, cuts: [], readsGear: false)
+        let on = try Self.play(script, until: 7, cuts: [.lazyPortalLevel], readsGear: false)
+        // Without the cut, power saving still looks for the screen to keep the pace.
+        #expect(off.checkedPortal && off.modes(in: 2.6..<6).allSatisfy { $0 == "active" })
+        #expect(!on.checkedPortal)
+        #expect(on.kept == 0 && on.pictures.allSatisfy { $0.count == 0 })
+        #expect(on.laneReads.isEmpty && on.keptReads.isEmpty && on.metrics.portalSubmitted == 0)
+        let resting = on.modes(in: 2.6..<6)
+        #expect(!resting.isEmpty && resting.allSatisfy { $0 == "resting" }, "\(resting)")
+    }
+}
+
+/// The frame the test is playing, for an injected read to note when the
+/// lane took it.
+private final class FrameTimeBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = 0.0
+    var time: Double {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
+/// How many more injected reads throw.
+private final class FailureBudget: @unchecked Sendable {
+    private let lock = NSLock()
+    private var left: Int
+    init(_ count: Int) { left = count }
+    /// True, and one fewer left, while any are left.
+    func spend() -> Bool {
+        lock.withLock {
+            guard left > 0 else { return false }
+            left -= 1
+            return true
+        }
+    }
+}
+
+/// An engine that finds what a script says the screen shows: a portal
+/// screen, the input countdown, a drop panel; nothing else. Its gate is the
+/// real luma gate.
+private final class ScriptedScreenEngine: FrameRecognitionEngine, @unchecked Sendable {
+    let name = "scripted"
+    private let shown: @Sendable (Double) -> LazyPortalLevelTests.Shown
+    private let gateReader = SwiftFrameRecognitionEngine(table: nil)
+    private let lock = NSLock()
+    private var portalChecks = 0
+
+    init(shown: @escaping @Sendable (Double) -> LazyPortalLevelTests.Shown) { self.shown = shown }
+
+    /// Whether any analysis was asked to look for a portal screen.
+    var checkedPortal: Bool { lock.withLock { portalChecks > 0 } }
+
+    func gate(_ planes: FramePlanes, step: Int) -> LumaGateReading? { gateReader.gate(planes, step: step) }
+
+    func analyze(_ input: FrameInput, request: FrameAnalysisRequest) throws -> FrameAnalysis {
+        if request.checksPortal { lock.withLock { portalChecks += 1 } }
+        var analysis = FrameAnalysis()
+        switch shown(input.time) {
+        case .portal(let faction, _): if request.checksPortal { analysis.portalFaction = faction }
+        case .hack(_, let timer): analysis.hasInputTimerBar = timer
+        case .panel, .completedPanel: if request.checksGear { analysis.gearBounds = LazyPortalLevelTests.panelBounds }
+        case .map, .darkMap: break
+        }
+        return analysis
+    }
+
+    func resetSession() {}
+    var sessionValidatedAt: Double? { nil }
+    var sessionCalibration: NodeArrayDetection? { nil }
+}
+
 // MARK: - Harness
 
 private final class Collected<Value>: @unchecked Sendable {
@@ -1980,6 +2889,8 @@ private struct Harness {
     let results = Collected<HackResultSummary>()
     let drops = Collected<GearDrop>()
     let gear = Collected<HackGearAttachment>()
+    let gearLevels = Collected<HackGearLevelUpdate>()
+    let countdowns = Collected<HackCountdownState>()
 
     /// Unconstrained unless asked: the test machine's own thermal state must
     /// not change the sampling rate under test.
@@ -1991,10 +2902,15 @@ private struct Harness {
          readingMode: ReadingModeSignal? = nil, meter: PowerMeter = .shared,
          headerOperation: GameHeaderReader.HeaderOperation? = nil,
          portalOperation: GameHeaderReader.PortalOperation? = nil,
-         gearReadingOperation: GameHeaderReader.GearReadingOperation? = nil) throws {
+         keptPortalOperation: GameHeaderReader.KeptPortalOperation? = nil,
+         gearReadingOperation: GameHeaderReader.GearReadingOperation? = nil,
+         countdownOperation: GameHeaderReader.CountdownOperation? = nil,
+         droneFooterOperation: GameHeaderReader.DroneFooterOperation? = nil,
+         readsCountdowns: Bool = true) throws {
         let directory = keepsLogs ? try TemporaryDirectory("recognition") : nil
         self.directory = directory
         let updates = updates, telemetry = telemetry, results = results, drops = drops, gear = gear
+        let countdowns = countdowns, gearLevels = gearLevels
         let table = assistsGlyphs ? table : nil
         // Nil leaves LiveGlyphOutput to make its own Swift set, as shipped.
         let logicSet = logic.map {
@@ -2008,8 +2924,11 @@ private struct Harness {
             power: PowerConditions(center: NotificationCenter(), read: { power }), powerSaving: powerSaving,
             engine: engine, cuts: cuts, logic: logicSet,
             meter: meter, readingMode: readingMode, headerOperation: headerOperation, portalOperation: portalOperation,
-            gearReadingOperation: gearReadingOperation, telemetry: { telemetry.append($0) }, deliverResult: { results.append($0) },
-            deliverGear: { gear.append($0) }, deliverDrop: { drops.append($0) }) { updates.append($0) }
+            keptPortalOperation: keptPortalOperation,
+            gearReadingOperation: gearReadingOperation, countdownOperation: countdownOperation,
+            droneFooterOperation: droneFooterOperation, readsCountdowns: readsCountdowns, telemetry: { telemetry.append($0) }, deliverResult: { results.append($0) },
+            deliverGear: { gear.append($0) }, deliverGearLevel: { gearLevels.append($0) }, deliverDrop: { drops.append($0) },
+            deliverCountdowns: { countdowns.append($0) }) { updates.append($0) }
     }
 
     func frame(_ buffer: CVPixelBuffer, status: CaptureFrameStatus = .complete, orientation: UInt32? = nil,
@@ -2058,6 +2977,11 @@ enum Frames {
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw Failure(description: "could not decode \(name).png")
         }
+        return try captured(image, size: size)
+    }
+
+    /// `image` in the biplanar full-range format, scaled to `size` if given.
+    static func captured(_ image: CGImage, size: (width: Int, height: Int)? = nil) throws -> CVPixelBuffer {
         let width = size?.width ?? image.width, height = size?.height ?? image.height
         let bgra = try pixelBuffer(width: width, height: height, format: kCVPixelFormatType_32BGRA)
         CVPixelBufferLockBaseAddress(bgra, [])
@@ -2189,7 +3113,57 @@ enum Frames {
         return buffer
     }
 
+    /// A black 420f frame with the game's message banner across it: bright
+    /// lines at 37.7% (two rows) and 45.3% of the height around a dark band,
+    /// as a recording shows a one-line cooldown. Only the lines
+    /// are drawn; a test's countdown operation stands in for the text.
+    static func banner(width: Int = 603, height: Int = 1311) throws -> CVPixelBuffer {
+        let buffer = try solid(width: width, height: height)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let luma = try #require(CVPixelBufferGetBaseAddressOfPlane(buffer, 0))
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        let top = Int(0.377 * Double(height)), bottom = Int(0.453 * Double(height))
+        for y in [top - 1, top, bottom] {
+            memset(luma + y * stride + width / 60, 190, width - width / 30)
+        }
+        return buffer
+    }
+
     /// A black 420f frame: nothing for any reader to find.
+    /// The recorded drone view (`field-00666`) with `timer` drawn in the
+    /// move timer's box above MOVE, in the timer's pink: the median of its
+    /// pixels on the drone recording. Nil leaves the box empty and dark, as
+    /// while MOVE is enabled. Test-only.
+    static func drone(timer: String?) throws -> CVPixelBuffer {
+        guard let source = CGImageSourceCreateWithURL(try TestFixtures.url("field-00666", "png") as CFURL, nil),
+              let frame = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw Failure(description: "could not decode field-00666.png")
+        }
+        let width = frame.width, height = frame.height
+        let space = CGColorSpaceCreateDeviceRGB()
+        let canvas = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                            bytesPerRow: 0, space: space,
+                                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.draw(frame, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let box = DroneTimerProbe.textRect(width: width, height: height)
+        // Core Graphics counts rows from the bottom.
+        canvas.setFillColor(CGColor(gray: 0.08, alpha: 1))
+        canvas.fill(CGRect(x: box.minX, y: Double(height) - box.maxY, width: box.width, height: box.height))
+        if let timer {
+            let pink = try #require(CGColor(colorSpace: space, components: [218 / 255, 105 / 255, 132 / 255, 1]))
+            let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 30, nil)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: timer, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): pink]))
+            let lineWidth = CTLineGetTypographicBounds(line, nil, nil, nil)
+            canvas.textMatrix = .identity
+            canvas.textPosition = CGPoint(x: box.midX - lineWidth / 2, y: Double(height) - box.maxY + 12)
+            CTLineDraw(line, canvas)
+        }
+        return try captured(try #require(canvas.makeImage()))
+    }
+
     static func solid(width: Int = 603, height: Int = 1311) throws -> CVPixelBuffer {
         let buffer = try pixelBuffer(width: width, height: height,
                                      format: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
